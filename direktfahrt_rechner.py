@@ -74,8 +74,11 @@ from logic_parcel import (
 from pricing_config import (
     PricingConfigError,
     load_pricing_config,
+    moeller_diesel_pct,
     save_pricing_config,
 )
+from logic_moeller import TariffInputError
+from ui_moeller import read_moeller_inputs, render_moeller_costs
 
 
 A_CONSUMPTION_PRESETS = {
@@ -1797,41 +1800,57 @@ def show_case_b():
 def show_case_d():
     st.subheader("D - Stückgut & Int. Express (EK+)")
 
+    product_type = st.radio(
+        "Produktart",
+        ["Stückgut Inland", "Stückgut Ausland", "Int. Express"],
+        index=None,
+        format_func=lambda name: "Stückgut Inland (Möller)" if name == "Stückgut Inland" else name,
+        horizontal=True,
+        key="d_product_type",
+    )
+    if product_type is None:
+        return
     input_col, result_col = st.columns([1.05, 1.15], gap="large")
+    moeller_quote = None
 
     with input_col:
         st.markdown("### 1. Eingabe")
         with st.container(border=True):
-            st.markdown("**EK+ Richtwert**")
-            ek_net = st.number_input(
-                "Einkaufspreis netto (EK)",
-                min_value=0.0,
-                step=10.0,
-                format="%.2f",
-                key="d_ek_net",
-            )
-
-            st.markdown("**Produktart**")
-            product_type = st.radio(
-                "Produktart",
-                ["Stückgut Inland", "Stückgut Ausland", "Int. Express"],
-                horizontal=True,
-                label_visibility="collapsed",
-                key="d_product_type",
-            )
-
-            weight_col, length_col = st.columns(2, gap="large")
-            with weight_col:
-                weight_class = st.selectbox(
-                    "Gewichtsklasse",
-                    ["unter 100 kg", "100 bis 200 kg", "über 200 kg"],
-                    key="d_weight_class",
+            if product_type == "Stückgut Inland":
+                try:
+                    diesel = moeller_diesel_pct(load_pricing_config())
+                    shipment, moeller_quote = read_moeller_inputs(diesel, A_MAIN_SITE_ADDRESS)
+                except PricingConfigError as exc:
+                    result_col.error(f"Preiseinstellungen konnten nicht geladen werden: {exc}")
+                    return
+                except TariffInputError as exc:
+                    result_col.markdown("### 2. Ergebnis")
+                    result_col.info(str(exc))
+                    return
+                if shipment is None:
+                    with result_col:
+                        st.markdown("### 2. Ergebnis")
+                        render_moeller_costs(shipment, moeller_quote)
+                    return
+                ek_net = float(moeller_quote["total"])
+                if shipment.actual < 100:
+                    weight_class = "unter 100 kg"
+                elif shipment.actual <= 200:
+                    weight_class = "100 bis 200 kg"
+                else:
+                    weight_class = "über 200 kg"
+                length_class = "ab 250 cm" if shipment.longest >= 250 else "unter 250 cm"
+            else:
+                st.markdown("**EK+ Richtwert**")
+                ek_net = st.number_input(
+                    "Einkaufspreis netto (EK)", min_value=0.0, step=10.0, format="%.2f", key="d_ek_net",
                 )
-            with length_col:
-                length_class = st.selectbox(
-                    "Längenklasse",
-                    ["unter 250 cm", "ab 250 cm"],
-                    key="d_length_class",
+                weight_col, length_col = st.columns(2, gap="large")
+                weight_class = weight_col.selectbox(
+                    "Gewichtsklasse", ["unter 100 kg", "100 bis 200 kg", "über 200 kg"], key="d_weight_class",
+                )
+                length_class = length_col.selectbox(
+                    "Längenklasse", ["unter 250 cm", "ab 250 cm"], key="d_length_class",
                 )
 
             st.markdown("**Feinjustierung**")
@@ -1864,6 +1883,8 @@ def show_case_d():
 
     with result_col:
         st.markdown("### 2. Ergebnis")
+        if moeller_quote is not None:
+            render_moeller_costs(shipment, moeller_quote)
         if ek_notice == "missing_ek":
             st.warning("Bitte tragen Sie den Netto-EK ein, um einen Vorschlag berechnen zu können.")
         else:
@@ -1874,7 +1895,7 @@ def show_case_d():
                 )
             with st.container(border=True):
                 render_recommendation_card(
-                    "Empfohlener Preis für das Angebot",
+                    "Empfohlener Kundenpreis (VK netto)" if moeller_quote is not None else "Empfohlener Preis für das Angebot",
                     result["rounded_vk"],
                     "EK+ Richtwert",
                     f"{result['product_type']} · {result['rule_tier']}",
@@ -1958,10 +1979,18 @@ def show_pricing_system_settings():
                 key="admin_a_liftgate_km",
             )
 
+    st.markdown("### Modus D – Stückgut Inland (Möller)")
+    diesel_pct = st.number_input(
+        "Möller-Dieselzuschlag (%)", min_value=0.0, step=0.1, format="%.2f",
+        value=moeller_diesel_pct(pricing_config), key="admin_d_moeller_diesel",
+        help="Gilt für die Möller-Fracht einschließlich vergeblicher Abholung und erneuter Zustellung.",
+    )
+
     updated_config = {
         **pricing_config,
         "modes": {
             **pricing_config["modes"],
+            "D": {**pricing_config["modes"].get("D", {}), "moeller_diesel_pct": round(diesel_pct, 2)},
             "A": {
                 **pricing_config["modes"]["A"],
                 "vehicles": {
@@ -1981,7 +2010,7 @@ def show_pricing_system_settings():
         },
     }
 
-    st.markdown("#### Vorschau für 92 km und 72 Minuten")
+    st.markdown("#### Vorschau Modus A für 92 km und 72 Minuten")
     transporter_preview = build_case_a_preview(updated_config, liftgate_required=False)
     liftgate_preview = build_case_a_preview(updated_config, liftgate_required=True)
     st.table(

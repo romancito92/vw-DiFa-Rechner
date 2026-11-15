@@ -19,3 +19,9 @@ Die CSV enthält `postal_code`, `place_name`, `lat`, `lon`, `state`, `district`,
 5. Abrufdatum in dieser Datei aktualisieren.
 
 GeoNames stellt die Daten ohne Gewähr für Richtigkeit, Aktualität oder Vollständigkeit bereit.
+
+## Möller-Stückguttarif 2026
+
+`moeller_national_2026.csv` enthält die beiden Preisblöcke aus Blatt „D 2026“ der Versandwerk-Offerte. Die erste Spalte und die Spaltenüberschriften sind inklusive Obergrenzen in km und kg. Die Werte sind Nettofrachten inklusive Maut. `moeller_erneute_zustellung_2026.csv` stammt aus dem Blatt „vergebliche Anfahrten“.
+
+Die reguläre Fracht verwendet die Lademeter-Mindestgewichte des Haupttarifs. Nebengebühren kommen nach dem Dieselzuschlag hinzu. Die Disposition kann eine auftragsbezogen bestätigte Festfracht mit der zugehörigen Dieselvereinbarung erfassen. Den allgemeinen Dieselsatz pflegen Administratoren in den Preiseinstellungen von Modus D.

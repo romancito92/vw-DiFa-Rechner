@@ -38,8 +38,17 @@ def _require_mapping(value, path):
     return value
 
 
+def moeller_diesel_pct(config):
+    """Ältere Preisdateien starten mit dem vereinbarten Anfangswert."""
+    mode_d = _require_mapping(config["modes"].get("D", {}), "modes.D")
+    rate = mode_d.get("moeller_diesel_pct", 23.5)
+    if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not math.isfinite(rate) or rate < 0:
+        raise PricingConfigError("'modes.D.moeller_diesel_pct' muss eine endliche, nichtnegative Zahl sein.")
+    return float(rate)
+
+
 def validate_pricing_config(config):
-    """Validate required Mode A fields and return the config unchanged."""
+    """Validate the pricing fields and return the config unchanged."""
     root = _require_mapping(config, "config")
     if "version" not in root:
         raise PricingConfigError("Pflichtfeld 'version' fehlt.")
@@ -67,6 +76,7 @@ def validate_pricing_config(config):
             if value < 0:
                 raise PricingConfigError(f"'{price_path}' darf nicht negativ sein.")
 
+    moeller_diesel_pct(config)
     audit = _require_mapping(root.get("audit"), "audit")
     for audit_field in ("updated_at", "updated_by", "change_comment"):
         if audit_field not in audit:

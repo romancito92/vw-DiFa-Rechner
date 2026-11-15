@@ -62,6 +62,10 @@ def assert_raises(expected_exception, function, *args):
 def run_tests():
     config = default_config()
     pricing.validate_pricing_config(config)
+    assert pricing.moeller_diesel_pct(config) == 23.5
+    invalid_diesel = deepcopy(config)
+    invalid_diesel["modes"]["D"] = {"moeller_diesel_pct": -0.5}
+    assert_raises(pricing.PricingConfigError, pricing.validate_pricing_config, invalid_diesel)
 
     # Defaultwerte liefern exakt die bisherigen Ergebnisse.
     standard = calculate_case_a(92, 72, 0.0, False, config)
@@ -136,9 +140,11 @@ def run_tests():
             )
 
             # Admin-Speichern setzt Auditdaten; ein Reload liest dieselben Preise.
+            config["modes"]["D"] = {"moeller_diesel_pct": 0}
             saved = pricing.save_pricing_config(config, "ADMIN@example.com", "Teständerung")
             reloaded = pricing.load_pricing_config()
             assert reloaded == saved
+            assert pricing.moeller_diesel_pct(reloaded) == 0
             assert reloaded["audit"]["updated_by"] == "admin@example.com"
             assert reloaded["audit"]["updated_at"]
             assert reloaded["audit"]["change_comment"] == "Teständerung"

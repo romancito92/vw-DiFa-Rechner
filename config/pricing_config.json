@@ -15,6 +15,9 @@
           "km_price_eur": 1.45
         }
       }
+    },
+    "D": {
+      "moeller_diesel_pct": 23.5
     }
   },
   "audit": {

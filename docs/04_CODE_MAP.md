@@ -7,7 +7,7 @@ Rolle:
 - Hauptdatei und Streamlit-Einstiegspunkt
 - Rendert Header, Login-Gate, Modus-Auswahl und alle vier Modi
 - Enthalten sind auch mehrere UI-nahe Sync-/Callback-Funktionen
-- Modus D Logik liegt aktuell ebenfalls hier
+- Modus D berechnet hier den Kundenpreis mit EK+. Den Möller-EK für Stückgut Inland ermittelt `logic_moeller.py` mit den Eingaben aus `ui_moeller.py`.
 
 Typische Aenderungen:
 

@@ -67,7 +67,7 @@ Risiko:
 
 ## Aktuelle Uebergangsloesungen
 
-- Modus D ist bewusst als EK+-Schnellkalkulator direkt in `direktfahrt_rechner.py` implementiert.
+- Modus D übernimmt bei Stückgut Ausland und Int. Express einen manuellen EK. Bei Stückgut Inland liefert die Möller-Kalkulation den EK für den Angebotsrichtwert.
 - Tankerkoenig hat einen Demo-Key-Fallback, wenn kein Key gesetzt ist.
 - Streamlit Cloud Deploy-Branch und App-URL sind nicht im Repo dokumentiert.
 - Tarifpflege fuer Modus C erfolgt manuell ueber JSON plus Codewissen.
