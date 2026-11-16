@@ -47,6 +47,14 @@ def moeller_diesel_pct(config):
     return float(rate)
 
 
+def case_a_hourly_rate(config):
+    """Zeitansatz für A.2, mit bisherigem Satz für ältere Preisdateien."""
+    rate = config["modes"]["A"].get("hourly_price_eur", 60.0)
+    if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not math.isfinite(rate) or rate < 0:
+        raise PricingConfigError("'modes.A.hourly_price_eur' muss eine endliche, nichtnegative Zahl sein.")
+    return float(rate)
+
+
 def validate_pricing_config(config):
     """Validate the pricing fields and return the config unchanged."""
     root = _require_mapping(config, "config")
@@ -76,6 +84,7 @@ def validate_pricing_config(config):
             if value < 0:
                 raise PricingConfigError(f"'{price_path}' darf nicht negativ sein.")
 
+    case_a_hourly_rate(config)
     moeller_diesel_pct(config)
     audit = _require_mapping(root.get("audit"), "audit")
     for audit_field in ("updated_at", "updated_by", "change_comment"):

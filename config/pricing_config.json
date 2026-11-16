@@ -3,6 +3,7 @@
   "modes": {
     "A": {
       "label": "Selber fahren",
+      "hourly_price_eur": 60.0,
       "vehicles": {
         "transporter": {
           "label": "Transporter",

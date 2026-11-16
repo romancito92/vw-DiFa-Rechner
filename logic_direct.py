@@ -1,5 +1,5 @@
 from config import RATE_TABLE
-from pricing_config import load_pricing_config, validate_pricing_config
+from pricing_config import case_a_hourly_rate, load_pricing_config, validate_pricing_config
 
 
 def round_down_to_odd_price(value):
@@ -42,7 +42,7 @@ def calculate_case_a(
     fuel_surcharge_total = a1_extra_per_km * km
     price_a1 = price_a1_base + fuel_surcharge_total
     total_minutes = (2 * one_way_minutes) + 30
-    price_a2 = ((total_minutes / 60) * 60) * a2_multiplier
+    price_a2 = (total_minutes / 60) * case_a_hourly_rate(pricing_config) * a2_multiplier
 
     lower_price = min(price_a1, price_a2)
     upper_price = max(price_a1, price_a2)

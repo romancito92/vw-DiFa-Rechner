@@ -62,6 +62,16 @@ def assert_raises(expected_exception, function, *args):
 def run_tests():
     config = default_config()
     pricing.validate_pricing_config(config)
+    assert pricing.case_a_hourly_rate(config) == 60.0
+    hourly_config = deepcopy(config)
+    hourly_config["modes"]["A"]["hourly_price_eur"] = 75.0
+    assert calculate_case_a(92, 72, pricing_config=hourly_config)[5] == 217.5
+    assert calculate_case_a(92, 72, liftgate_required=True, pricing_config=hourly_config)[5] == 261.0
+    assert build_case_a_preview(hourly_config)["price_a2_rounded"] == 217
+    for invalid_rate in (-1, True, "75", float("nan"), float("inf")):
+        invalid_hourly = deepcopy(config)
+        invalid_hourly["modes"]["A"]["hourly_price_eur"] = invalid_rate
+        assert_raises(pricing.PricingConfigError, pricing.validate_pricing_config, invalid_hourly)
     assert pricing.moeller_diesel_pct(config) == 23.5
     invalid_diesel = deepcopy(config)
     invalid_diesel["modes"]["D"] = {"moeller_diesel_pct": -0.5}

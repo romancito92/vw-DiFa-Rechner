@@ -10,7 +10,7 @@ from pathlib import Path
 
 D = Decimal
 DATA = Path(__file__).with_name("data")
-CARRIERS = ("Europalette", "Halbpalette", "Gitterbox", "Sonstiger Stellplatz", "Abtragbares Packstück")
+CARRIERS = ("Europalette", "Halbpalette", "Gitterbox", "Einwegpalette", "Sonstiger Stellplatz", "Abtragbares Packstück")
 FLAT_FEES = {
     "Abholavis": D("12"), "Fahreravis": D("12"), "Telefon-/E-Mail-Avis": D("12"), "Avis Logistikportal": D("16.50"),
     "Postversand der Rechnung": D("5"), "ADR": D("15"), "Manuelle Auftragserfassung": D("10"),
@@ -155,7 +155,12 @@ def calculate_failed_pickup(diesel_pct):
 
 def calculate_quote(shipment, km, diesel_pct, *, fees=(), appointment="Standard", euro_exchange=0, cage_exchange=0,
                     cash_on_delivery=0, insurance_value=None, failed_pickup=False, redelivery=False,
-                    fixed_freight=None, diesel_included=False):
+                    fixed_freight=None, diesel_included=False,
+                    side_loading=False, side_loading_agreed=False, height_registered=False):
+    if side_loading and not side_loading_agreed:
+        raise TariffInputError("Seitliche Be- oder Entladung bitte zuerst mit Möller abstimmen.")
+    if shipment.tallest >= 220 and not height_registered:
+        raise TariffInputError("Sendungen ab 220 cm Höhe müssen bei Möller schriftlich angemeldet sein.")
     weights, rates, repeat_rates = load_rates()
     ldm_kg = shipment.ldm_minimum()
     chargeable = max(shipment.basic_weight, ldm_kg)

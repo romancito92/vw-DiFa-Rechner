@@ -12,10 +12,33 @@ from ui_moeller import ROUTES
 
 
 def case_d():
-    return AppTest.from_string("from direktfahrt_rechner import show_case_d\nshow_case_d()").run()
+    app = AppTest.from_string("from direktfahrt_rechner import show_case_d\nshow_case_d()")
+    return app.run()
 
 
 class ModeDTests(unittest.TestCase):
+    def test_conditions_block_quote_until_confirmed(self):
+        app = case_d()
+        app.radio(key="d_product_type").set_value("Stückgut Inland").run()
+        app.number_input(key="d_moeller_km").set_value(100.)
+        app.number_input(key="d_moeller_piece_0_kg").set_value(150.)
+        app.number_input(key="d_moeller_piece_0_h").set_value(100.)
+        app.run()
+        self.assertNotIn("d_moeller_suitable", [item.key for item in app.checkbox])
+        self.assertTrue(any("transportsicher" in item.value for item in app.caption))
+        self.assertTrue(app.metric)
+        app.checkbox(key="d_moeller_side_loading").check().run()
+        self.assertFalse(app.metric)
+        app.checkbox(key="d_moeller_side_agreed").check().run()
+        self.assertTrue(app.metric)
+        app.number_input(key="d_moeller_piece_0_h").set_value(220.).run()
+        self.assertFalse(app.metric)
+        app.checkbox(key="d_moeller_height_registered").check().run()
+        self.assertTrue(app.metric)
+        app.checkbox(key="d_moeller_side_agreed").uncheck().run()
+        self.assertFalse(app.metric)
+        self.assertFalse(app.exception)
+
     def test_distance_uses_selected_route_and_resets_on_edit(self):
         with (patch.object(pricing_config, "get_pricing_config_backend", return_value="local"),
               patch("ui_moeller.get_ors_api_key", return_value=SecretValue("test-key", "test")),
@@ -60,8 +83,8 @@ class ModeDTests(unittest.TestCase):
             self.assertEqual(app.metric[0].value, "172,90 €")
             app.radio(key="d_moeller_fuel_terms").set_value("Diesel bereits enthalten").run()
             self.assertEqual(app.metric[0].value, "140,00 €")
-            app.selectbox(key="d_moeller_basis").set_value("Nur vergebliche Abholung").run()
-            self.assertEqual(app.metric[0].value, "43,23 €")
+            self.assertEqual(app.selectbox(key="d_moeller_basis").options,
+                             ["Tariftabelle (Möller 2026)", "Bestätigte Festfracht"])
             for name, price in [("Stückgut Ausland", "189,00 €"), ("Int. Express", "199,00 €")]:
                 app.radio(key="d_product_type").set_value(name).run()
                 app.number_input(key="d_ek_net").set_value(100.).run()
@@ -83,9 +106,11 @@ class ModeDTests(unittest.TestCase):
                     default_timeout=90,
                 ).run()
                 admin.number_input(key="admin_d_moeller_diesel").set_value(19.)
+                admin.number_input(key="admin_a_hourly").set_value(75.)
                 admin.button(key="admin_save_pricing").click().run()
                 self.assertFalse(admin.exception)
                 self.assertTrue(admin.success)
+                self.assertEqual(pricing_config.case_a_hourly_rate(pricing_config.load_pricing_config()), 75.)
                 app = case_d()
                 app.radio(key="d_product_type").set_value("Stückgut Inland").run()
                 app.number_input(key="d_moeller_km").set_value(554.)

@@ -73,6 +73,7 @@ from logic_parcel import (
 )
 from pricing_config import (
     PricingConfigError,
+    case_a_hourly_rate,
     load_pricing_config,
     moeller_diesel_pct,
     save_pricing_config,
@@ -1409,7 +1410,8 @@ def show_case_a():
         st.write(
             "A.2 Formel: "
             f"(2 x {one_way_minutes} min + 30 min) = {total_minutes:.0f} min, "
-            f"das entspricht {total_minutes / 60:.2f} h x 60 EUR = {format_eur(a2_base_price)}"
+            f"das entspricht {total_minutes / 60:.2f} h x {format_eur(case_a_hourly_rate(pricing_config))}/h "
+            f"= {format_eur(a2_base_price)}"
             + (
                 f" x {a2_multiplier:.1f} = {format_eur(rounded_price_a2)}"
                 if a2_multiplier != 1.0
@@ -1827,11 +1829,6 @@ def show_case_d():
                     result_col.markdown("### 2. Ergebnis")
                     result_col.info(str(exc))
                     return
-                if shipment is None:
-                    with result_col:
-                        st.markdown("### 2. Ergebnis")
-                        render_moeller_costs(shipment, moeller_quote)
-                    return
                 ek_net = float(moeller_quote["total"])
                 if shipment.actual < 100:
                     weight_class = "unter 100 kg"
@@ -1936,7 +1933,12 @@ def show_pricing_system_settings():
         return
 
     st.markdown("### Modus A – Selber fahren")
-    st.caption("Die Änderungen wirken auf die kilometerbasierte A.1-Formel.")
+    st.caption("Basis- und Kilometerpreise gelten für A.1, der Stundenpreis für A.2.")
+    hourly_rate = st.number_input(
+        "Stundenpreis (EUR/h)", min_value=0.0, step=1.0, format="%.2f",
+        value=case_a_hourly_rate(pricing_config), key="admin_a_hourly",
+        help="A.2 berechnet Hin- und Rückfahrt plus 30 Minuten. Bei Hebebühne gilt zusätzlich der Faktor 1,20.",
+    )
     vehicles = pricing_config["modes"]["A"]["vehicles"]
 
     transporter_col, liftgate_col = st.columns(2, gap="large")
@@ -1993,6 +1995,7 @@ def show_pricing_system_settings():
             "D": {**pricing_config["modes"].get("D", {}), "moeller_diesel_pct": round(diesel_pct, 2)},
             "A": {
                 **pricing_config["modes"]["A"],
+                "hourly_price_eur": round(hourly_rate, 2),
                 "vehicles": {
                     **vehicles,
                     "transporter": {

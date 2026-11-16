@@ -5,7 +5,7 @@ from location_candidates import LocationResolutionError, get_de_postal_code_cand
 from ors_helpers import build_google_maps_directions_url, get_ors_distance_and_duration_robust
 from logic_moeller import (
     APPOINTMENTS, CARRIERS, FLAT_FEES,
-    Piece, TariffInputError, calculate_failed_pickup, calculate_quote, measure_shipment,
+    Piece, TariffInputError, calculate_quote, measure_shipment,
 )
 from ui_helpers import format_eur
 
@@ -36,6 +36,9 @@ def domestic_postcode(label, key):
 
 def read_route(office_address, *, by_table):
     route = st.selectbox("Transportweg", ROUTES, key="d_moeller_route")
+    if by_table and route != ROUTES[0]:
+        st.caption("Bei Abholung und Querversand kann der berechnete Möller-EK vom Rechnungspreis "
+                   "abweichen. Bitte vor Angebotsabgabe prüfen.")
     if route == ROUTES[0]:
         origin = HERBORN
         st.caption(f"Einspeisung bei Spedition Kunz · {HERBORN}")
@@ -91,10 +94,8 @@ def read_piece(index):
 
 def read_moeller_inputs(diesel, office_address):
     st.markdown("**Möller · National 2026**")
-    basis = st.selectbox("EK-Berechnung", ["Tariftabelle", "Bestätigte Festfracht", "Nur vergebliche Abholung"],
+    basis = st.selectbox("EK-Berechnung", ["Tariftabelle (Möller 2026)", "Bestätigte Festfracht"],
                          key="d_moeller_basis")
-    if basis == "Nur vergebliche Abholung":
-        return None, calculate_failed_pickup(diesel)
     fixed = basis == "Bestätigte Festfracht"
     km = read_route(office_address, by_table=not fixed)
     fixed_amount, fuel_terms = None, None
@@ -114,8 +115,12 @@ def read_moeller_inputs(diesel, office_address):
         st.session_state["d_moeller_groups"] = groups - 1
         st.rerun()
     liftgate = st.checkbox("Hebebühne erforderlich", key="d_moeller_liftgate")
-    st.caption("Der Tarif gilt für transportsicher und bündig gepackte Sendungen, die staplerfähig "
-               "oder durch eine Person abtragbar sind. Seitliche Be- oder Entladung bitte abstimmen.")
+    st.caption("Die Packstücke müssen staplerfähig oder durch eine Person abtragbar sowie "
+               "bündig und transportsicher gepackt sein.")
+    side_loading = st.checkbox("Seitliche Be- oder Entladung erforderlich", key="d_moeller_side_loading")
+    side_agreed = False
+    if side_loading:
+        side_agreed = st.checkbox("Seitliche Be- und Entladung mit Möller abgestimmt", key="d_moeller_side_agreed")
 
     with st.expander("Nebenkosten und Zusatzleistungen"):
         fees = st.multiselect("Nebengebühren je Sendung", tuple(FLAT_FEES), key="d_moeller_fees",
@@ -146,8 +151,10 @@ def read_moeller_inputs(diesel, office_address):
         reasons = on_request + (["Versicherung für besonderes Gut"] if theft else [])
         raise TariffInputError(f"Bitte Möller zu folgenden Leistungen anfragen: {', '.join(reasons)}.")
     shipment = measure_shipment(pieces, liftgate)
+    height_registered = False
     if shipment.tallest >= 220:
         st.warning("Ab 220 cm Höhe benötigt Möller vorab eine schriftliche Anmeldung.")
+        height_registered = st.checkbox("Sendung bei Möller schriftlich angemeldet", key="d_moeller_height_registered")
     if insured and value is None:
         raise TariffInputError("Bitte den Warenwert für die Versicherung eingeben.")
     if fixed and (fixed_amount is None or fuel_terms is None):
@@ -155,15 +162,15 @@ def read_moeller_inputs(diesel, office_address):
     quote = calculate_quote(shipment, km, diesel, fees=fees, appointment=appointment,
                             euro_exchange=euro_exchange, cage_exchange=cage_exchange, cash_on_delivery=cod,
                             insurance_value=value, failed_pickup=failed_pickup, redelivery=redelivery,
-                            fixed_freight=fixed_amount, diesel_included=fuel_terms == "Diesel bereits enthalten")
+                            fixed_freight=fixed_amount, diesel_included=fuel_terms == "Diesel bereits enthalten",
+                            side_loading=side_loading,
+                            side_loading_agreed=side_agreed, height_registered=height_registered)
     return shipment, quote
 
 
 def render_moeller_costs(shipment, quote):
     st.metric("Einkaufspreis Möller netto", format_eur(quote["total"]))
-    if shipment is None:
-        st.caption("Nebenkostenbeleg · vergebliche Abholung")
-    elif quote["km_band"] is not None:
+    if quote["km_band"] is not None:
         st.caption(f"Tarifstufe bis {quote['km_band']} km und bis {quote['kg_band']} kg · Lkw-Maut inklusive")
     else:
         st.caption("Individuelle Festfracht für diesen Auftrag")
@@ -177,7 +184,6 @@ def render_moeller_costs(shipment, quote):
             st.write("Diesel in der Festfracht enthalten")
         for name, amount in quote["extras"].items():
             st.write(f"{name} · **{format_eur(amount)}**")
-        if shipment is not None:
-            st.caption(f"Bruttogewicht {decimal_text(shipment.actual)} kg · "
-                       f"Frachtpflichtiges Gewicht {decimal_text(quote['chargeable'], 3)} kg · "
-                       f"{decimal_text(shipment.volume, 3)} m³ · {decimal_text(shipment.ldm, 3)} ldm")
+        st.caption(f"Bruttogewicht {decimal_text(shipment.actual)} kg · "
+                   f"Frachtpflichtiges Gewicht {decimal_text(quote['chargeable'], 3)} kg · "
+                   f"{decimal_text(shipment.volume, 3)} m³ · {decimal_text(shipment.ldm, 3)} ldm")

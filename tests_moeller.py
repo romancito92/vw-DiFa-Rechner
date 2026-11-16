@@ -1,7 +1,7 @@
 import unittest
 from decimal import Decimal
 
-from logic_moeller import Piece, TariffInputError, calculate_failed_pickup, calculate_quote, measure_shipment
+from logic_moeller import Piece, Shipment, TariffInputError, calculate_failed_pickup, calculate_quote, measure_shipment
 
 
 def pallet(kg=150, count=1, height=100):
@@ -9,6 +9,43 @@ def pallet(kg=150, count=1, height=100):
 
 
 class MoellerTariffTests(unittest.TestCase):
+    def test_conditions_and_registration(self):
+        shipment = measure_shipment([pallet()])
+        for conditions in [dict(side_loading=True)]:
+            with self.assertRaises(TariffInputError):
+                calculate_quote(shipment, 100, 23.5, **conditions)
+        self.assertEqual(calculate_quote(shipment, 100, 23.5, side_loading=True,
+                                         side_loading_agreed=True)["total"], Decimal("93.40"))
+        for height in (220, 240):
+            tall = measure_shipment([pallet(height=height)])
+            with self.assertRaises(TariffInputError):
+                calculate_quote(tall, 100, 23.5)
+            self.assertGreater(calculate_quote(tall, 100, 23.5, height_registered=True)["total"], 0)
+        self.assertGreater(calculate_quote(measure_shipment([pallet(height=219.99)]), 100, 23.5)["total"], 0)
+
+    def test_all_minimum_weight_bases(self):
+        for piece, expected in [
+            (Piece("Halbpalette", 2, 10, 80, 60, 10), "150"),
+            (Piece("Europalette", 2, 10, 120, 80, 10), "400"),
+            (Piece("Gitterbox", 1, 10, 120, 80, 10), "200"),
+            (Piece("Einwegpalette", 1, 140, 100, 100, 20), "200"),
+            (Piece("Einwegpalette", 1, 140, 100, 100, 200), "400"),
+            (Piece("Einwegpalette", 1, 500, 100, 100, 20), "500"),
+            (Piece("Einwegpalette", 1, 10, 240, 200, 20), "1000"),
+            (Piece("Einwegpalette", 2, 10, 200, 180, 20), "1440"),
+        ]:
+            with self.subTest(piece=piece):
+                quote = calculate_quote(measure_shipment([piece]), 100, 23.5)
+                self.assertEqual(quote["chargeable"], Decimal(expected))
+        for ldm, expected in [("1.999", 0), ("2", 1000), ("2.999", 1000), ("3", 1200), ("3.2", 1200)]:
+            self.assertEqual(Shipment(area=Decimal(ldm) * Decimal("2.4")).ldm_minimum(), expected)
+        for piece in [Piece("Europalette", 1, 1, None, 80, 100),
+                      Piece("Europalette", 1, 1, 120, None, 100),
+                      Piece("Europalette", 1, 1, 120, 80, 0),
+                      Piece("Einwegpalette", 1, 1, 250.01, 80, 100)]:
+            with self.assertRaises(TariffInputError):
+                measure_shipment([piece])
+
     def test_inbound_fixed_freight_and_separate_failed_pickup_invoice(self):
         shipment = measure_shipment([Piece("Europalette", 1, 900, 190, 60, 160)])
         contracted = calculate_quote(shipment, 559, 24.5, fixed_freight=290, fees=["Abholavis"])
