@@ -329,7 +329,7 @@ def run_tests():
     assert c_piece_state["c_expanded_piece_id"] == 1
     assert c_piece_state["c_piece_initial_values"][1] == previous_piece
 
-    # 26) EXP kann summierte Sendungsgewichte bis 200 kg tariflich abbilden.
+    # 26) EXP berechnet bis 200 kg den 100-kg-Grundpreis plus Mehrgewicht der Sendung.
     exp_large_shipment = app.calculate_case_c_tariff(
         cfg,
         "EXP",
@@ -346,7 +346,10 @@ def run_tests():
         sum(row["billable_weight"] for row in exp_large_shipment["piece_metrics"]), 1
     ) == 188.6
     assert round(exp_large_shipment["base_total"], 2) == 226.00
-    assert round(exp_large_shipment["matched_bands"][0], 1) == 200.0
+    assert round(exp_large_shipment["matched_bands"][0], 1) == 100.0
+    assert ("Sendungsgewicht über 100 kg", 177.20) in exp_large_shipment[
+        "carrier_surcharge_breakdown"
+    ]
 
     # 27) EXP verlangt bei Palette, >50 kg oder >270 cm die DeKu-Abstimmung.
     assert app.get_case_c_exp_deku_reasons(cfg, [piece(50, length=270)], False) == []

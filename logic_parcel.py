@@ -12,7 +12,7 @@ def load_parcel_config():
 
 
 def get_weight_price(weight_kg, tariff_rows):
-    """Liefert Grundpreis je Paket für das passende Gewichtsband."""
+    """Liefert den Grundpreis für das passende Gewichtsband der Sendung."""
     for row in tariff_rows:
         if weight_kg <= float(row["max_weight_kg"]):
             return float(row["price_eur"]), float(row["max_weight_kg"])
@@ -215,8 +215,22 @@ def calculate_case_c_tariff(
         piece_metrics_list.append(piece_metrics)
     # Grundtarif basiert auf dem summierten Abrechnungsgewicht der gesamten Sendung.
     total_billable_weight = sum(m["billable_weight"] for m in piece_metrics_list)
+    carrier_surcharges = cfg.get("carrier_specific_surcharges", {}).get(tariff_code, {})
+    base_weight = total_billable_weight
+    shipment_weight_surcharge = 0.0
+    max_base_weight = float(tariff["ground_rates_by_weight_band"][-1]["max_weight_kg"])
+    if tariff_code == "EXP" and total_billable_weight > max_base_weight:
+        max_shipment_weight = float(tariff.get("max_shipment_weight_kg", max_base_weight))
+        extra_per_kg = float(carrier_surcharges.get("over_100kg_additional_eur_per_kg", 0.0))
+        if total_billable_weight > max_shipment_weight or extra_per_kg <= 0:
+            return None
+        base_weight = max_base_weight
+        # Tarif: Mehrgewicht der Sendung, unabhängig vom Gewicht einzelner Packstücke.
+        shipment_weight_surcharge = round(
+            (total_billable_weight - max_base_weight) * extra_per_kg, 2
+        )
     base_total, matched_band = get_weight_price(
-        total_billable_weight, tariff["ground_rates_by_weight_band"]
+        base_weight, tariff["ground_rates_by_weight_band"]
     )
     if base_total is None:
         return None
@@ -343,9 +357,12 @@ def calculate_case_c_tariff(
         else:
             oversize_fee = float(over["surcharge_eur"])
 
-    carrier_surcharge_total = 0.0
+    carrier_surcharge_total = shipment_weight_surcharge
     carrier_surcharge_breakdown = []
-    carrier_surcharges = cfg.get("carrier_specific_surcharges", {}).get(tariff_code, {})
+    if shipment_weight_surcharge > 0:
+        carrier_surcharge_breakdown.append(
+            (f"Sendungsgewicht über {max_base_weight:g} kg", shipment_weight_surcharge)
+        )
 
     if tariff_code == "LZ48":
         oversized_dimension_count = sum(
@@ -395,16 +412,10 @@ def calculate_case_c_tariff(
         non_conv_100 = float(
             carrier_surcharges.get("non_conveyable_over_100kg_surcharge_eur_per_piece", 0.0)
         )
-        extra_per_kg_over_100 = float(
-            carrier_surcharges.get("over_100kg_additional_eur_per_kg", 0.0)
-        )
         for metrics in piece_metrics_list:
             if metrics["billable_weight"] > 100 and non_conv_100 > 0:
-                amount = non_conv_100 + (
-                    (metrics["billable_weight"] - 100.0) * extra_per_kg_over_100
-                )
-                carrier_surcharge_total += amount
-                carrier_surcharge_breakdown.append(("Nichtbandservice >100kg", amount))
+                carrier_surcharge_total += non_conv_100
+                carrier_surcharge_breakdown.append(("Nichtbandservice >100kg", non_conv_100))
             elif metrics["billable_weight"] > 50 and non_conv_50 > 0:
                 carrier_surcharge_total += non_conv_50
                 carrier_surcharge_breakdown.append(("Nichtbandservice >50kg", non_conv_50))
