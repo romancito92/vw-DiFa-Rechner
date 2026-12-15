@@ -2,7 +2,6 @@ import streamlit as st
 
 from config import get_ors_api_key
 from location_candidates import LocationResolutionError, get_de_postal_code_candidates
-from postal_autofill import selected_place
 from ors_helpers import build_google_maps_directions_url, get_ors_distance_and_duration_robust
 from logic_moeller import (
     APPOINTMENTS, CARRIERS, FLAT_FEES,
@@ -17,15 +16,12 @@ ROUTES = ("Selbstanlieferung in Herborn", "Abholung in Deutschland → Versandwe
 
 
 def domestic_postcode(label, key):
-    code = st.text_input(label, placeholder="PLZ oder Ort", key=key, autocomplete="off",
+    code = st.text_input(label, max_chars=5, placeholder="5-stellige PLZ", key=key,
                          help="Für den Routenvorschlag. Bei bekannter Tarifentfernung optional.").strip()
     if not code:
         return None
-    selected = selected_place(code)
-    if selected:
-        return selected
     if len(code) != 5 or not code.isascii() or not code.isdigit():
-        raise TariffInputError(f"Bitte den Ort zur {label} aus der Liste wählen oder fünf Ziffern eingeben.")
+        raise TariffInputError(f"Bitte eine fünfstellige deutsche {label} eingeben.")
     try:
         matches = get_de_postal_code_candidates(code)
     except LocationResolutionError as exc:
