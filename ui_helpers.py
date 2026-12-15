@@ -572,8 +572,14 @@ def build_case_c_price_rows(result):
         rows.append((f"Spätanmeldung: {result['late_label']}", result["late_fee"]))
     if result["pickup_area_fee"] > 0:
         rows.append((f"Abholgebiet: {result['pickup_area_label']}", result["pickup_area_fee"]))
-    if result["late_pickup_fee"] > 0:
-        rows.append((f"Spätabholung: {result['late_pickup_label']}", result["late_pickup_fee"]))
+    extra_pickup = result.get("extra_pickup_fee", 0.0)
+    window_fee = result["late_pickup_fee"] - extra_pickup
+    if window_fee > 0:
+        rows.append((f"Spätabholung · {result['late_pickup_label']}", window_fee))
+    if extra_pickup > 0:
+        count = result["shipment_count"] - 1
+        unit = "weitere Sendung" if count == 1 else "weitere Sendungen"
+        rows.append((f"Spätabholung · {count} {unit}", extra_pickup))
     if result["oversize_fee"] > 0:
         rows.append(("Oversize-Zuschlag", result["oversize_fee"]))
     for label, amount in result["carrier_surcharge_breakdown"]:

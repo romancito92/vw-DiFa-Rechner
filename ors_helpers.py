@@ -478,20 +478,17 @@ def get_ors_distance_and_duration_robust(start_address, target_address, api_key,
     raise last_error
 
 
-def build_google_maps_directions_url(start_address, target_address):
+def build_google_maps_directions_url(start_address, target_address, *, approach_from=None):
     """Erzeugt einen Google-Maps-Fallback-Link ohne API-Key."""
     start = _location_label(start_address)
     target = _location_label(target_address)
     if not start or not target:
         return None
-    return "https://www.google.com/maps/dir/?" + urlencode(
-        {
-            "api": "1",
-            "origin": start,
-            "destination": target,
-            "travelmode": "driving",
-        }
-    )
+    params = {"api": "1", "origin": start, "destination": target, "travelmode": "driving"}
+    approach = _location_label(approach_from)
+    if approach and approach != start:
+        params.update(origin=approach, waypoints=start)
+    return "https://www.google.com/maps/dir/?" + urlencode(params)
 
 
 def _sanitize_error_detail(detail):
@@ -505,7 +502,7 @@ def _sanitize_error_detail(detail):
     return cleaned
 
 
-def build_ors_failure_feedback(exc, start_address="", target_address=""):
+def build_ors_failure_feedback(exc, start_address="", target_address="", *, approach_from=None):
     """Bereitet eine ruhige Nutzerfehlermeldung plus technische Details auf."""
     message = ORS_FALLBACK_USER_MESSAGE
     details = _sanitize_error_detail(exc)
@@ -528,5 +525,5 @@ def build_ors_failure_feedback(exc, start_address="", target_address=""):
         "state": "error",
         "message": message,
         "details": details[:400],
-        "maps_url": build_google_maps_directions_url(start_address, target_address),
+        "maps_url": build_google_maps_directions_url(start_address, target_address, approach_from=approach_from),
     }

@@ -20,7 +20,7 @@ def get_weight_price(weight_kg, tariff_rows):
 
 
 def get_piece_dimensions(piece):
-    """Sortiert PackstÃ¼ckmaÃŸe absteigend in lÃ¤ngste, zweitlÃ¤ngste und kÃ¼rzeste Seite."""
+    """Sortiert die drei Seiten eines Packstücks nach absteigender Länge."""
     dims = sorted(
         [
             float(piece["length_cm"]),
@@ -37,7 +37,7 @@ def get_piece_metrics(cfg, piece):
     real_weight = float(piece["weight_kg"])
     longest_side, second_longest_side, shortest_side = get_piece_dimensions(piece)
     volume_weight = (
-        float(piece["length_cm"]) * float(piece["width_cm"]) * float(piece["height_cm"])
+        longest_side * second_longest_side * shortest_side
     ) / float(cfg["calculation_rules"]["volumetric_divisor_cm3_per_kg"])
     if cfg["calculation_rules"]["use_higher_of_real_and_volumetric_weight"]:
         billable_weight = max(real_weight, volume_weight)
@@ -130,10 +130,6 @@ def evaluate_carrier_eligibility(cfg, tariff_code, pieces, selected_exp_services
             reasons.append(
                 f"Packstück {idx}: Abrechnungsgewicht {metrics['billable_weight']:.1f} kg > {max_weight:.1f} kg"
             )
-        if False and longest_side > max_length:
-            reasons.append(
-                f"Packstück {idx}: Länge {piece['length_cm']:.1f} cm > {max_length:.1f} cm"
-            )
         if longest_side > max_length:
             reasons.append(
                 f"Packstück {idx}: Längste Seite {longest_side:.1f} cm > {max_length:.1f} cm"
@@ -147,7 +143,7 @@ def evaluate_carrier_eligibility(cfg, tariff_code, pieces, selected_exp_services
         exp_cfg = cfg.get("carrier_specific_surcharges", {}).get("EXP", {})
         if exp_cfg.get("overlength_over_350_quote_only"):
             for idx, piece in enumerate(pieces, start=1):
-                if float(piece["length_cm"]) > 350.0:
+                if get_piece_dimensions(piece)[0] > 350.0:
                     reasons.append(
                         f"Packstück {idx}: Länge > 350 cm nur mit Tarifanfrage/Freigabe."
                     )
@@ -276,6 +272,7 @@ def calculate_case_c_tariff(
     )
     late_fee = float(late_cfg["price_eur"])
     late_pickup_fee = 0.0
+    extra_pickup_fee = 0.0
     late_pickup_label = None
     pickup_area_fee = 0.0
     pickup_area_label = None
@@ -284,7 +281,7 @@ def calculate_case_c_tariff(
         late_pickup_ctx = {}
 
     pickup_area = late_pickup_ctx.get("pickup_area")
-    shipment_count = int(late_pickup_ctx.get("shipment_count", 1))
+    shipment_count = max(1, int(late_pickup_ctx.get("shipment_count", 1)))
     area_rules = cfg.get("pickup_area_rules", {})
     if pickup_area in area_rules:
         area_rule = area_rules[pickup_area]
@@ -305,7 +302,6 @@ def calculate_case_c_tariff(
     ):
         area = late_pickup_ctx.get("pickup_area", "A")
         window_label = late_pickup_ctx.get("pickup_window")
-        additional_shipments = int(late_pickup_ctx.get("additional_shipments", 0))
         self_dropoff_after_19 = bool(late_pickup_ctx.get("self_dropoff_after_19", False))
         is_late_registration = bool(late_pickup_ctx.get("is_late_registration", False))
         is_late_pickup = bool(late_pickup_ctx.get("is_late_pickup", False))
@@ -315,37 +311,25 @@ def calculate_case_c_tariff(
             late_fee = float(reg_fees.get(area, late_fee))
             late_cfg = {"label": f"Spätanmeldung Gebiet {area}", "price_eur": late_fee}
 
-        for row in late_rules.get("time_window_fees", []):
-            if row["label"] == window_label:
-                if area == "A":
-                    late_pickup_fee = float(row["fee_area_a_eur"])
-                else:
-                    late_pickup_fee = float(row["fee_area_b_eur"])
-                break
-
-        late_pickup_fee += float(late_rules.get("additional_shipment_fee_eur", 0.0)) * max(
-            0, additional_shipments
-        )
-
-        if area == "A" and self_dropoff_after_19:
-            late_pickup_fee = max(
-                0.0,
-                late_pickup_fee
-                - float(late_rules.get("self_dropoff_after_19_discount_area_a_eur", 0.0)),
-            )
-        late_pickup_label = f"Spätabholung Gebiet {area} ({window_label})"
-
-        if not is_late_pickup:
-            late_pickup_fee = 0.0
-            late_pickup_label = None
+        if is_late_pickup:
+            for row in late_rules.get("time_window_fees", []):
+                if row["label"] == window_label:
+                    late_pickup_fee = float(row["fee_area_a_eur" if area == "A" else "fee_area_b_eur"])
+                    break
+            if area == "A" and self_dropoff_after_19:
+                discount = float(late_rules.get("self_dropoff_after_19_discount_area_a_eur", 0.0))
+                late_pickup_fee = max(0.0, late_pickup_fee - discount)
+            extra_pickup_fee = (shipment_count - 1) * float(late_rules["additional_shipment_fee_eur"])
+            late_pickup_fee += extra_pickup_fee
+            late_pickup_label = f"Gebiet {area} ({window_label})"
 
     over = cfg["oversized_shipment_surcharges"]
     oversize_count = 0
-    for piece, piece_metrics in zip(pieces, piece_metrics_list):
+    for piece_metrics in piece_metrics_list:
         lu = piece_metrics["girth_plus_length"]
         if (
             piece_metrics["billable_weight"] > float(over["weight_over_kg"])
-            or piece["length_cm"] > float(over["length_over_cm"])
+            or piece_metrics["longest_side_cm"] > float(over["length_over_cm"])
             or lu > float(over["girth_plus_length_over_cm"])
         ):
             oversize_count += 1
@@ -398,7 +382,7 @@ def calculate_case_c_tariff(
         )
         if long_fee > 0:
             long_count = sum(
-                1 for piece in pieces if float(piece["length_cm"]) > long_threshold
+                1 for metrics in piece_metrics_list if metrics["longest_side_cm"] > long_threshold
             )
             if long_count > 0:
                 amount = long_fee * long_count
@@ -425,9 +409,8 @@ def calculate_case_c_tariff(
             max_incl = float(rule["max_length_inclusive_cm"])
             matching_count = sum(
                 1
-                for piece in pieces
-                if float(piece["length_cm"]) > min_excl
-                and float(piece["length_cm"]) <= max_incl
+                for metrics in piece_metrics_list
+                if min_excl < metrics["longest_side_cm"] <= max_incl
             )
             if matching_count > 0:
                 first_fee = float(rule.get("first_piece_surcharge_eur", 0.0))
@@ -487,6 +470,8 @@ def calculate_case_c_tariff(
         "pickup_area_fee": pickup_area_fee,
         "late_pickup_label": late_pickup_label,
         "late_pickup_fee": late_pickup_fee,
+        "shipment_count": shipment_count,
+        "extra_pickup_fee": extra_pickup_fee,
         "oversize_fee": oversize_fee,
         "carrier_surcharge_breakdown": carrier_surcharge_breakdown,
         "carrier_surcharge_total": carrier_surcharge_total,

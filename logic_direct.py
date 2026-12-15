@@ -1,3 +1,5 @@
+from decimal import Decimal, ROUND_CEILING
+
 from config import RATE_TABLE
 from pricing_config import case_a_hourly_rate, load_pricing_config, validate_pricing_config
 
@@ -99,13 +101,31 @@ def build_case_a_preview(
     }
 
 
+CASE_B_FACTORS = (1.2, 1.3, 1.4, 1.5)
+
+
 def calculate_case_b_ek(ek_price):
-    """Berechnet die drei EK-basierten Verkaufspreise für Fall B.1."""
+    """Fest vereinbarte EK-Faktoren mit der üblichen Abrundung des VK."""
     return {
-        "EK x 1,3": round_down_to_odd_price(ek_price * 1.3),
-        "EK x 1,4": round_down_to_odd_price(ek_price * 1.4),
-        "EK x 1,5": round_down_to_odd_price(ek_price * 1.5),
+        f"EK x {factor:.1f}".replace(".", ","): round_down_to_odd_price(
+            Decimal(str(ek_price)) * Decimal(str(factor))
+        )
+        for factor in CASE_B_FACTORS
     }
+
+
+def case_b_target_price(ek_price, margin_pct):
+    """Kleinster ungerader Europreis, der die gewünschte Marge vom VK erreicht."""
+    if ek_price <= 0 or not 0 <= margin_pct < 100:
+        raise ValueError("Für die Zielmarge sind ein positiver EK und 0 bis unter 100 % erforderlich.")
+    minimum = Decimal(str(ek_price)) * 100 / (100 - Decimal(str(margin_pct)))
+    price = int(minimum.to_integral_value(rounding=ROUND_CEILING))
+    return price if price % 2 else price + 1
+
+
+def case_b_can_offer(ek_price, vk_price):
+    """Auch nach Rundung und bei einer nachträglichen EK-Änderung prüfen."""
+    return 0 < ek_price <= vk_price
 
 
 def calculate_case_b_table(km, vehicle_type):

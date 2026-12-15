@@ -56,6 +56,9 @@ from ui_helpers import (
     render_recommendation_card,
 )
 from logic_direct import (
+    CASE_B_FACTORS,
+    case_b_can_offer,
+    case_b_target_price,
     build_case_a_preview,
     get_distance_class,
     calculate_case_a,
@@ -144,6 +147,41 @@ def render_app_header():
             st.caption(f"Pakettarif v{version}{date}", width="content")
         if st.button("Abmelden", key="auth_logout_button", type="tertiary", icon=":material/logout:"):
             st.logout()
+
+
+def reset_calculation(mode):
+    """Nur die Eingaben und Ergebnisse der aktiven Kalkulation zurücksetzen."""
+    prefixes = ("b_", "b2_") if mode == "b" else (f"{mode}_",)
+    version = st.session_state.get("c_form_version", 0)
+    for key in list(st.session_state):
+        if key.startswith(prefixes):
+            del st.session_state[key]
+    # Streamlit behält bei gleicher Widget-ID sonst den alten Wert im Browser.
+    # Die übrigen Startwerte weisen die Formulare vor dem ersten Rendern zu.
+    if mode in ("a", "b"):
+        st.session_state[f"{mode}_start_address"] = ""
+        st.session_state[f"{mode}_target_address"] = ""
+    if mode == "b":
+        st.session_state["b_target_margin"] = None
+    elif mode == "c":
+        st.session_state.update(
+            c_form_version=version + 1, c_shipment_count=1, c_goods_value=0.0,
+            c_services=[], c_exp_services=[], c_insurance_enabled=False,
+            c_is_pallet=False, c_non_parcel=False, c_late_registration=False,
+            c_late_pickup_required=False, c_self_dropoff_after_19=False,
+        )
+    elif mode == "d":
+        st.session_state["d_product_type"] = None
+
+
+def render_calculation_header(mode, title):
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.subheader(title, anchor=False, width="content")
+        st.button(
+            "Neue Kalkulation", key=f"reset_{mode}", icon=":material/restart_alt:", type="tertiary",
+            help="Setzt nur diesen Modus auf seine Startwerte zurück.",
+            on_click=reset_calculation, args=(mode,),
+        )
 
 
 def sync_b_profile_from_vehicle():
@@ -397,6 +435,7 @@ def render_ors_actions(mode, start, target, api_key, profile, *, include_approac
     """Gemeinsame Routenabfrage für Selbstfahrt und externe Vergabe."""
     feedback_key = f"{mode}_ors_feedback"
     route = (start, target, profile, include_approach)
+    approach = A_MAIN_SITE_ADDRESS if include_approach else None
     previous = st.session_state.get(feedback_key)
     if previous and previous.get("route") != route:
         st.session_state.pop(feedback_key)
@@ -411,7 +450,7 @@ def render_ors_actions(mode, start, target, api_key, profile, *, include_approac
             "Route berechnen", icon=":material/route:", key=f"{mode}_fetch_ors",
             type="primary", disabled=not api_key, help="Distanz und Fahrzeit über ORS abrufen",
         )
-        maps_url = build_google_maps_directions_url(start, target)
+        maps_url = build_google_maps_directions_url(start, target, approach_from=approach)
         if maps_url:
             st.link_button("Google Maps ↗", maps_url)
 
@@ -430,7 +469,7 @@ def render_ors_actions(mode, start, target, api_key, profile, *, include_approac
                     segments = []
                 km, minutes = round(km, 1), round(minutes)
             except Exception as exc:
-                feedback = build_ors_failure_feedback(exc, start, target)
+                feedback = build_ors_failure_feedback(exc, start, target, approach_from=approach)
             else:
                 st.session_state[f"{mode}_km"] = km
                 if mode == "a":
@@ -481,9 +520,10 @@ def get_case_c_exp_deku_reasons(cfg, pieces, is_pallet):
     reasons = []
     if is_pallet:
         reasons.append("palettierte Sendung")
-    if any(float(piece["length_cm"]) > 270.0 for piece in pieces):
+    metrics = [get_piece_metrics(cfg, piece) for piece in pieces]
+    if any(item["longest_side_cm"] > 270.0 for item in metrics):
         reasons.append("Länge über 270 cm")
-    if any(get_piece_metrics(cfg, piece)["billable_weight"] > 50.0 for piece in pieces):
+    if any(item["billable_weight"] > 50.0 for item in metrics):
         reasons.append("Abrechnungsgewicht über 50 kg")
     return reasons
 
@@ -515,7 +555,7 @@ def build_case_c_piece_rows(cfg, pieces):
 
 
 def show_case_c():
-    st.subheader("C - Paketversand Deutschland")
+    render_calculation_header("c", "C - Paketversand Deutschland")
     st.caption("Für pakettaugliche Sendungen innerhalb Deutschlands.")
 
     try:
@@ -545,22 +585,20 @@ def show_case_c():
             )
             country_code = "DE"
         with c2:
+            st.session_state.setdefault("c_pickup_postal_code", "57072")
             pickup_postal_code = st.text_input(
                 "Abhol-PLZ",
-                value=st.session_state.get("c_pickup_postal_code", "57072"),
                 key="c_pickup_postal_code",
                 max_chars=5,
             )
         with c3:
             st.metric("Anzahl Packstücke", len(st.session_state["c_piece_ids"]))
         with c4:
-            if st.button("🔄 Neue Sendung", key="c_reset_shipment", width="stretch"):
-                next_form_version = int(st.session_state.get("c_form_version", 0)) + 1
-                for key in list(st.session_state.keys()):
-                    if key.startswith("c_"):
-                        del st.session_state[key]
-                st.session_state["c_form_version"] = next_form_version
-                st.rerun()
+            shipment_count = st.number_input(
+                "Sendungen je Abholung", min_value=1, step=1, key="c_shipment_count",
+                help="Diese Sendung mitzählen. Mehrere Packstücke können zu einer Sendung gehören. "
+                     "Der Rechner kalkuliert die Fracht nur für die hier erfasste Sendung.",
+            )
 
     declared_goods_value = 0.0
     insurance_enabled = False
@@ -570,6 +608,12 @@ def show_case_c():
         st.warning("Bitte eine gültige 5-stellige Abhol-PLZ eingeben.")
         return
     st.caption(f"Abholgebiet laut PLZ: {pickup_area}")
+    if pickup_area == "B":
+        limits = cfg["pickup_area_rules"]["B"]["waiver_threshold_shipments"]
+        st.caption(
+            f"Der Gebietszuschlag entfällt bei EXP ab {limits['EXP']} und bei LZ48 "
+            f"ab {limits['LZ48']} Sendungen je Abholung."
+        )
     if pickup_area == "C":
         note = cfg.get("pickup_area_rules", {}).get("C", {}).get("note")
         if note:
@@ -643,7 +687,7 @@ def show_case_c():
                         st.rerun()
 
         st.caption("IATA-Formel: L x B x H (cm) / 5000 = Volumengewicht (kg)")
-        st.caption("Gurtmaß: Länge + (2 x Breite) + (2 x Höhe)")
+        st.caption("Als Länge zählt immer die längste Seite. Gurtmaß = Länge + 2 × (Breite + Höhe)")
 
         piece_rows = build_case_c_piece_rows(cfg, pieces)
         st.dataframe(piece_rows, width="stretch", hide_index=True)
@@ -656,19 +700,17 @@ def show_case_c():
     is_non_parcel = False
     is_late_registration = False
     is_late_pickup = False
-    has_additional_shipments = False
     self_dropoff_after_19 = False
     pickup_window_options = [
         row["label"] for row in cfg.get("late_pickup_rules", {}).get("time_window_fees", [])
     ]
-    pickup_window = pickup_window_options[0] if pickup_window_options else None
+    st.session_state.setdefault("c_pickup_window", pickup_window_options[0] if pickup_window_options else None)
     pickup_timing = "standard"
 
     with st.expander("Erweitert (Extras & Co)", expanded=False):
         declared_goods_value = st.number_input(
             "Warenwert (EUR)",
             min_value=0.0,
-            value=0.0,
             step=10.0,
             key="c_goods_value",
         )
@@ -775,7 +817,6 @@ def show_case_c():
             st.text_input(
                 "Gebiet (aus PLZ)",
                 value=pickup_area,
-                key="c_pickup_area_display",
                 disabled=True,
             )
         with lp4:
@@ -788,13 +829,10 @@ def show_case_c():
             )
 
         st.info("Cutoff: nach 17 Uhr in Gebiet A, nach 16 Uhr in Gebiet B.")
-        has_additional_shipments = st.checkbox(
-            "Weitere Sendungen in dieser Abholung?",
-            value=False,
-            key="c_has_additional_shipments",
-            help="Wenn beim selben Kunden weitere Sendungen spät abgeholt werden, fällt dieser Service nur einmalig an.",
-            disabled=not is_late_pickup,
-        )
+        if is_late_pickup:
+            extra_rate = cfg["late_pickup_rules"]["additional_shipment_fee_eur"]
+            st.caption(f"Je weitere Sendung {format_eur(extra_rate)} · "
+                       f"insgesamt zusätzlich {format_eur((shipment_count - 1) * extra_rate)}")
         self_dropoff_after_19 = st.checkbox(
             "Selbstanlieferung ab 19 Uhr (nur Gebiet A)",
             value=False,
@@ -851,43 +889,21 @@ def show_case_c():
         declared_goods_value,
     )
 
+    pickup_context = {
+        "is_late_registration": is_late_registration,
+        "is_late_pickup": is_late_pickup,
+        "pickup_area": pickup_area,
+        "pickup_window": pickup_window,
+        "shipment_count": shipment_count,
+        "self_dropoff_after_19": self_dropoff_after_19,
+    }
     exp = None if exp_reasons else calculate_case_c_tariff(
-        cfg,
-        "EXP",
-        pieces,
-        selected_services,
-        pickup_timing,
-        declared_goods_value,
-        selected_exp_services,
-        {
-            "is_late_registration": is_late_registration,
-            "is_late_pickup": is_late_pickup,
-            "pickup_area": pickup_area,
-            "pickup_window": pickup_window,
-            "shipment_count": 2 if has_additional_shipments else 1,
-            "additional_shipments": 0,
-            "self_dropoff_after_19": self_dropoff_after_19,
-        },
-        insurance_enabled=insurance_enabled,
+        cfg, "EXP", pieces, selected_services, pickup_timing, declared_goods_value,
+        selected_exp_services, pickup_context, insurance_enabled=insurance_enabled,
     )
     lz48 = None if lz48_reasons else calculate_case_c_tariff(
-        cfg,
-        "LZ48",
-        pieces,
-        selected_services,
-        pickup_timing,
-        declared_goods_value,
-        [],
-        {
-            "is_late_registration": is_late_registration,
-            "is_late_pickup": is_late_pickup,
-            "pickup_area": pickup_area,
-            "pickup_window": pickup_window,
-            "shipment_count": 2 if has_additional_shipments else 1,
-            "additional_shipments": 0,
-            "self_dropoff_after_19": self_dropoff_after_19,
-        },
-        insurance_enabled=insurance_enabled,
+        cfg, "LZ48", pieces, selected_services, pickup_timing, declared_goods_value,
+        [], pickup_context, insurance_enabled=insurance_enabled,
     )
 
     with st.container(border=True):
@@ -996,7 +1012,7 @@ def show_case_c():
 
 
 def show_case_a():
-    st.subheader("A - Selbst fahren")
+    render_calculation_header("a", "A - Selbst fahren")
 
     try:
         pricing_config = load_pricing_config()
@@ -1081,9 +1097,9 @@ def show_case_a():
                     on_change=sync_a_vehicle_for_liftgate,
                 )
 
+            st.session_state.setdefault("a_use_fuel_adjustment", True)
             use_fuel_adjustment = st.checkbox(
                 "Spritpreisanpassung anwenden",
-                value=True,
                 key="a_use_fuel_adjustment",
                 help="Berechnet einen Aufschlag pro km aus Dieselpreis-Differenz und Verbrauch.",
             )
@@ -1328,8 +1344,34 @@ def show_case_a():
             f"Obergrenze = {format_eur(rounded_upper_price)}"
         )
 
+def select_case_b_price(option):
+    st.session_state["b_selected_option"] = option
+
+
+def case_b_margin_label(ek_price, vk_price):
+    margin = vk_price - ek_price
+    percent = f"{100 * margin / vk_price:.1f}".replace(".", ",") if vk_price else "–"
+    return f"{format_eur(margin)} ({percent} %)"
+
+
+def render_case_b_price_button(option, caption, price, ek_price, km, key):
+    """Gesperrte Werte bleiben als Vergleich sichtbar, ohne Angebotsaktion."""
+    allowed = case_b_can_offer(ek_price, price)
+    active = allowed and st.session_state["b_selected_option"] == option
+    st.caption(caption)
+    st.button(
+        f"{'✓ ' if active else ''}{format_eur(price)} · {format_eur_per_km(price, km)}",
+        key=key, width="stretch", type="primary" if active else "secondary",
+        disabled=not allowed, on_click=select_case_b_price, args=(option,),
+    )
+    if allowed:
+        st.caption(f"Marge {case_b_margin_label(ek_price, price)}")
+    elif ek_price > 0:
+        st.caption(f"Gesperrt · {format_eur(ek_price - price)} unter EK")
+
+
 def show_case_b():
-    st.subheader("B - Extern vergeben")
+    render_calculation_header("b", "B - Extern vergeben")
 
     if "b_km" not in st.session_state:
         st.session_state["b_km"] = 150.0
@@ -1370,8 +1412,9 @@ def show_case_b():
                 on_change=sync_b_profile_from_vehicle,
             )
         with col3:
+            st.session_state.setdefault("b_ek_price", 200.0)
             ek_price = st.number_input(
-                "Einkaufspreis (EK)", min_value=0.0, value=200.0, step=1.0
+                "Einkaufspreis (EK)", min_value=0.0, step=1.0, key="b_ek_price"
             )
 
     ek_prices = calculate_case_b_ek(ek_price)
@@ -1399,212 +1442,107 @@ def show_case_b():
             ),
         )
 
+        if ek_price <= 0:
+            st.info("Bitte den tatsächlichen Einkaufspreis für die Angebotskalkulation eingeben.")
+            return
         if ek_price <= table_ek_min or nearest_key == "min":
             st.success(
-                "Sehr guter EK: liegt nahe am Tabellen-Min oder darunter. "
-                "Bitte Partner-Vertrauenswürdigkeit und vollständige Ausführung bestätigen. "
-                "Tendenz B.1: eher x1,4 oder x1,5."
+                "Sehr guter EK nahe am unteren Richtwert. Bitte Partner und Leistungsumfang prüfen. "
+                "Bei besonders gutem Einkauf kommt auch ×1,5 infrage."
             )
         elif ek_price >= table_ek_max or nearest_key == "max":
-            st.error(
-                "Achtung: EK verhältnismäßig teuer (nahe Tabellen-Max oder darüber). "
-                "Wenn möglich weitere Partner und Optionen prüfen. "
-                "Tendenz B.1: eher defensiv x1,3."
-            )
+            st.warning("EK am oberen Richtwert oder darüber. Wenn möglich weitere Partner prüfen.")
         else:
-            st.info(
-                "EK liegt im erwarteten Mittelfeld (nahe Tabellen-Mittel). "
-                "Tendenz B.1: x1,3 bis x1,4 je nach Kunden-/Marktsituation."
-            )
+            st.info("Der EK liegt im Mittelfeld. Das übliche Ziel ist EK ×1,4.")
+
+    st.session_state.setdefault("b_selected_option", "EK x 1,4")
+    prices = dict(ek_prices)
+    labels = {key: key.replace(" x ", " ×") for key in ek_prices}
+    scenarios = [
+        [("EK x 1,4", "Standardziel", "b_pick_ek_14"), ("EK x 1,3", "Harter Wettbewerb", "b_pick_ek_13")],
+        [("EK x 1,2", "Ausnahme oder Neukunde", "b_pick_ek_12"), ("EK x 1,5", "Nur bei sehr gutem EK", "b_pick_ek_15")],
+    ]
 
     with st.container(border=True):
         st.markdown("### 3. VK-Vorschläge")
-
-        b_options = {
-            "EK x 1,3": ek_prices["EK x 1,3"],
-            "EK x 1,4": ek_prices["EK x 1,4"],
-            "EK x 1,5": ek_prices["EK x 1,5"],
-        }
-
-        if "b_selected_option" not in st.session_state:
-            st.session_state["b_selected_option"] = "EK x 1,4"
-        current_b_option = st.session_state["b_selected_option"]
-        current_ek_option = current_b_option if current_b_option in b_options else "EK x 1,4"
-
         method_left, method_right = st.columns(2, gap="large")
-
         with method_left:
             render_method_card(
-                "Verkaufspreis aus realem Einkauf (EK)",
-                "Diese Vorschläge leiten sich direkt aus dem tatsächlich vorliegenden Einkaufspreis ab.",
-                tone="primary",
+                "Tatsächlicher Einkaufspreis",
+                "Der Faktor bezieht sich auf den EK. Die Marge zeigt den Anteil am gerundeten VK.",
             )
-
-            st.caption("Multiplikator-Logik auf den realen EK. Keine zusätzliche Steuerung nötig.")
-            st.caption("")
-
-            b1_col1, b1_col2, b1_col3 = st.columns(3)
-            with b1_col1:
-                b_ek13_active = current_ek_option == "EK x 1,3"
-                if st.button(
-                    f"{'✓ ' if b_ek13_active else ''}{format_eur(b_options['EK x 1,3'])} ({format_eur_per_km(b_options['EK x 1,3'], km)})",
-                    key="b_pick_ek_13",
-                    width="stretch",
-                    type="primary" if b_ek13_active else "secondary",
-                ):
-                    st.session_state["b_selected_option"] = "EK x 1,3"
-                    st.rerun()
-                st.caption("EK x 1,3")
-            with b1_col2:
-                b_ek14_active = current_ek_option == "EK x 1,4"
-                if st.button(
-                    f"{'✓ ' if b_ek14_active else ''}{format_eur(b_options['EK x 1,4'])} ({format_eur_per_km(b_options['EK x 1,4'], km)})",
-                    key="b_pick_ek_14",
-                    width="stretch",
-                    type="primary" if b_ek14_active else "secondary",
-                ):
-                    st.session_state["b_selected_option"] = "EK x 1,4"
-                    st.rerun()
-                st.caption("EK x 1,4")
-            with b1_col3:
-                b_ek15_active = current_ek_option == "EK x 1,5"
-                if st.button(
-                    f"{'✓ ' if b_ek15_active else ''}{format_eur(b_options['EK x 1,5'])} ({format_eur_per_km(b_options['EK x 1,5'], km)})",
-                    key="b_pick_ek_15",
-                    width="stretch",
-                    type="primary" if b_ek15_active else "secondary",
-                ):
-                    st.session_state["b_selected_option"] = "EK x 1,5"
-                    st.rerun()
-                st.caption("EK x 1,5")
+            for pair in scenarios:
+                for column, (option, scenario, key) in zip(st.columns(2), pair):
+                    with column:
+                        render_case_b_price_button(
+                            option, f"{labels[option]} · {scenario}", prices[option], ek_price, km, key,
+                        )
 
         with method_right:
             render_method_card(
-                "Vergleich mit Richtwerten und Erfahrungswerten",
-                "Diese Vorschläge basieren auf geschätzten EK-Richtwerten für eine ähnliche Fahrt.",
+                "Vergleich mit EK-Richtwerten",
+                "Die Tabellenpreise hängen von Fahrzeug und Strecke ab. Unter dem tatsächlichen EK sind sie gesperrt.",
                 tone="secondary",
             )
+            bands = [
+                ("min", "Min", table_ek_min, 1.3),
+                ("mid", "Mitte", table_ek_mid, 1.4),
+                ("max", "Max", table_ek_max, 1.5),
+            ]
+            for column, (key, name, basis, default) in zip(st.columns(3), bands):
+                with column:
+                    st.session_state.setdefault(f"b2_factor_{key}", default)
+                    factor = st.selectbox(
+                        f"Faktor {name}", CASE_B_FACTORS,
+                        format_func=lambda f: f"×{f:.1f}".replace(".", ","), key=f"b2_factor_{key}",
+                    )
+                    option = f"tab_{key}"
+                    labels[option] = f"Tabelle {name} ×{factor:.1f}".replace(".", ",")
+                    prices[option] = round_down_to_odd_price(basis * factor)
+                    render_case_b_price_button(
+                        option, f"Basis {format_eur(basis)}", prices[option],
+                        ek_price, km, f"b_pick_tab_{key}",
+                    )
 
-            f1, f2, f3 = st.columns(3)
-            with f1:
-                b2_factor_min = st.selectbox(
-                    "Faktor Min",
-                    [1.3, 1.4, 1.5],
-                    index=0,
-                    key="b2_factor_min",
+            with st.expander("Eigene Zielmarge berechnen"):
+                margin_pct = st.number_input(
+                    "Zielmarge in % vom Verkaufspreis", min_value=0.0, max_value=99.99,
+                    value=None, step=0.5, key="b_target_margin", placeholder="z. B. 25",
                 )
-            with f2:
-                b2_factor_mid = st.selectbox(
-                    "Faktor Mitte",
-                    [1.3, 1.4, 1.5],
-                    index=1,
-                    key="b2_factor_mid",
-                )
-            with f3:
-                b2_factor_max = st.selectbox(
-                    "Faktor Max",
-                    [1.3, 1.4, 1.5],
-                    index=2,
-                    key="b2_factor_max",
-                )
+                st.caption("Hier wird auf den kleinsten ungeraden Europreis aufgerundet, der die Zielmarge erreicht.")
+                if margin_pct is not None:
+                    labels["target"] = f"Zielmarge {margin_pct:g} %".replace(".", ",")
+                    prices["target"] = case_b_target_price(ek_price, margin_pct)
+                    render_case_b_price_button(
+                        "target", labels["target"], prices["target"], ek_price, km, "b_pick_target",
+                    )
 
-        b2_vk_min_label = f"B2 Min x{str(b2_factor_min).replace('.', ',')}"
-        b2_vk_mid_label = f"B2 Mittel x{str(b2_factor_mid).replace('.', ',')}"
-        b2_vk_max_label = f"B2 Max x{str(b2_factor_max).replace('.', ',')}"
+        selected = st.session_state["b_selected_option"]
+        selected_price = prices.get(selected)
+        if selected_price is None or not case_b_can_offer(ek_price, selected_price):
+            st.warning("Die bisherige Auswahl ist nicht mehr verfügbar. Bitte einen neuen Preis mindestens in Höhe des EK wählen.")
+            return
 
-        b2_vk_min = round_down_to_odd_price(table_ek_min * b2_factor_min)
-        b2_vk_mid = round_down_to_odd_price(table_ek_mid * b2_factor_mid)
-        b2_vk_max = round_down_to_odd_price(table_ek_max * b2_factor_max)
-
-        b_options[b2_vk_min_label] = b2_vk_min
-        b_options[b2_vk_mid_label] = b2_vk_mid
-        b_options[b2_vk_max_label] = b2_vk_max
-
-        if st.session_state["b_selected_option"] not in b_options:
-            st.session_state["b_selected_option"] = b2_vk_mid_label
-        current_b_option = st.session_state["b_selected_option"]
-
-        with method_right:
-            b2_col1, b2_col2, b2_col3 = st.columns(3)
-            with b2_col1:
-                b_tab_min_active = current_b_option == b2_vk_min_label
-                if st.button(
-                    f"{'✓ ' if b_tab_min_active else ''}{format_eur(b2_vk_min)} ({format_eur_per_km(b2_vk_min, km)})",
-                    key="b_pick_tab_min",
-                    width="stretch",
-                    type="primary" if b_tab_min_active else "secondary",
-                ):
-                    st.session_state["b_selected_option"] = b2_vk_min_label
-                    st.rerun()
-                st.caption(f"Richtwert-Basis: {format_eur(table_ek_min)}")
-                st.caption(f"Richtwert Min x{str(b2_factor_min).replace('.', ',')}")
-            with b2_col2:
-                b_tab_mid_active = current_b_option == b2_vk_mid_label
-                if st.button(
-                    f"{'✓ ' if b_tab_mid_active else ''}{format_eur(b2_vk_mid)} ({format_eur_per_km(b2_vk_mid, km)})",
-                    key="b_pick_tab_mid",
-                    width="stretch",
-                    type="primary" if b_tab_mid_active else "secondary",
-                ):
-                    st.session_state["b_selected_option"] = b2_vk_mid_label
-                    st.rerun()
-                st.caption(f"Richtwert-Basis: {format_eur(table_ek_mid)}")
-                st.caption(f"Richtwert Mitte x{str(b2_factor_mid).replace('.', ',')}")
-            with b2_col3:
-                b_tab_max_active = current_b_option == b2_vk_max_label
-                if st.button(
-                    f"{'✓ ' if b_tab_max_active else ''}{format_eur(b2_vk_max)} ({format_eur_per_km(b2_vk_max, km)})",
-                    key="b_pick_tab_max",
-                    width="stretch",
-                    type="primary" if b_tab_max_active else "secondary",
-                ):
-                    st.session_state["b_selected_option"] = b2_vk_max_label
-                    st.rerun()
-                st.caption(f"Richtwert-Basis: {format_eur(table_ek_max)}")
-                st.caption(f"Richtwert Max x{str(b2_factor_max).replace('.', ',')}")
-
-        b_selected_option = st.session_state["b_selected_option"]
-        selected_vk_price = b_options[b_selected_option]
-        expected_re_margin = selected_vk_price - ek_price
-        expected_re_margin_pct = (
-            (expected_re_margin / selected_vk_price) * 100 if selected_vk_price > 0 else 0.0
-        )
-        margin_label = (
-            f"{format_eur(expected_re_margin)} ({expected_re_margin_pct:.1f} %)"
-        )
-        st.caption(f"Aktive Auswahl: {b_selected_option}")
+        selected_label = labels[selected]
+        st.caption(f"Aktive Auswahl · {selected_label}")
+        available = [price for price in prices.values() if case_b_can_offer(ek_price, price)]
         render_confidence_box(
-            min(b_options.values()),
-            max(b_options.values()),
-            "B-Modell (alle Vorschläge)",
-            expected_re_margin=expected_re_margin,
-            compact=True,
-            soft_warning=True,
-            expected_re_margin_label=margin_label,
-            show_hint=False,
+            min(available), max(available), "B-Modell (verfügbare Vorschläge)",
+            expected_re_margin=selected_price - ek_price,
+            expected_re_margin_label=case_b_margin_label(ek_price, selected_price),
+            compact=True, show_hint=False,
         )
-
-        if expected_re_margin < 0:
-            st.error(
-                "Diese Auswahl würde voraussichtlich einen Verlust verursachen. "
-                "So bitte nicht anbieten."
-            )
-        elif expected_re_margin < 49.0:
-            st.warning(
-                "Achtung: Die erwartete RE-Marge dieser Auswahl ist niedrig. "
-                "Preis bitte vor Angebotsfreigabe prüfen."
-            )
+        if selected_price - ek_price < 49.0:
+            st.warning("Die erwartete RE-Marge ist niedrig. Bitte den Preis vor Angebotsfreigabe prüfen.")
 
     with st.container(border=True):
         st.markdown("### 4. Empfehlung")
-        b_selected_option = st.session_state["b_selected_option"]
-        selected_price = b_options[b_selected_option]
         render_recommendation_card(
             "Empfohlener Preis für das Angebot",
             selected_price,
-            b_selected_option,
+            selected_label,
             f"Distanzklasse {distance_class} · EK {format_eur(ek_price)}",
-            f"b_{b_selected_option.replace(' ', '_').replace(',', '').replace('-', '_').lower()}",
+            "b_recommendation",
         )
         st.markdown("**Kurze Herleitung**")
         st.write(f"Distanzklasse bei {km:.1f} km: **{distance_class}**")
@@ -1615,7 +1553,7 @@ def show_case_b():
 
 
 def show_case_d():
-    st.subheader("D - Stückgut & Int. Express (EK+)")
+    render_calculation_header("d", "D - Stückgut & Int. Express (EK+)")
 
     product_type = st.radio(
         "Produktart",

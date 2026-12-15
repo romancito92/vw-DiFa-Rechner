@@ -1,10 +1,12 @@
-"""Regressionen für EXP-Sendungen oberhalb des 100-kg-Grundtarifs."""
+"""Tarife und Eingaben für Paketversand mit EXP und LZ48."""
 
 import copy
 import unittest
+from itertools import permutations
 
 from streamlit.testing.v1 import AppTest
 
+from direktfahrt_rechner import get_case_c_exp_deku_reasons
 from logic_parcel import (
     calculate_case_c_tariff,
     evaluate_carrier_eligibility,
@@ -101,6 +103,70 @@ class ParcelWeightTests(unittest.TestCase):
         price_table = app.table[0].value
         surcharge = price_table[price_table["Baustein"] == "Sonderzuschlag: Sendungsgewicht über 100 kg"]
         self.assertEqual(surcharge["Betrag"].tolist(), ["35,20 €"])
+
+
+class ParcelDimensionTests(unittest.TestCase):
+    def test_longest_side_in_any_field(self):
+        cfg = load_parcel_config()
+        for tariff, longest, expected in [
+            ("EXP", 280, 57.0), ("EXP", 281, 102.0), ("EXP", 309, 102.0),
+            ("EXP", 310, 122.0), ("LZ48", 120, 57.2), ("LZ48", 130, 87.2),
+        ]:
+            for dims in set(permutations((longest, 10, 10))):
+                with self.subTest(tariff=tariff, dims=dims):
+                    pieces = [piece(5, *dims)]
+                    self.assertFalse(evaluate_carrier_eligibility(cfg, tariff, pieces))
+                    result = calculate_case_c_tariff(cfg, tariff, pieces, [], "standard", 0)
+                    self.assertAlmostEqual(result["total"], expected)
+                    self.assertEqual(bool(get_case_c_exp_deku_reasons(cfg, pieces, False)), longest > 270)
+
+    def test_rotated_pieces_share_the_same_overlength_band(self):
+        cfg = load_parcel_config()
+        pieces = [piece(5, *dims) for dims in permutations((281, 10, 9))]
+        result = calculate_case_c_tariff(cfg, "EXP", pieces, [], "standard", 0)
+        fees = [v for k, v in result["carrier_surcharge_breakdown"] if "Überlänge" in k]
+        self.assertEqual(fees, [45 + 5 * 15])
+        for dims in permutations((351, 10, 9)):
+            reasons = evaluate_carrier_eligibility(cfg, "EXP", [piece(5, *dims)])
+            self.assertTrue(any("Tarifanfrage" in reason for reason in reasons))
+
+
+class CollectionTests(unittest.TestCase):
+    def test_waiver_and_late_pickup_only_once_per_collection(self):
+        cfg = load_parcel_config()
+        for count, exp_fee, lz48_fee in [(1, 15, 15), (2, 0, 15), (3, 0, 0), (5, 0, 0)]:
+            for tariff, area_fee in [("EXP", exp_fee), ("LZ48", lz48_fee)]:
+                for late in (False, True):
+                    with self.subTest(count=count, tariff=tariff, late=late):
+                        ctx = dict(pickup_area="B", shipment_count=count, is_late_pickup=late,
+                                   pickup_window="17:00-18:00")
+                        result = calculate_case_c_tariff(cfg, tariff, [piece(2), piece(2)], [], "standard", 0,
+                                                         late_pickup_ctx=ctx)
+                        self.assertEqual(result["pickup_area_fee"], area_fee)
+                        self.assertEqual(result["late_pickup_fee"], 35 + (count - 1) * 5 if late else 0)
+                        rows = build_case_c_price_rows(result)
+                        self.assertAlmostEqual(sum(v for _, v in rows[:-1]), result["total"])
+
+    def test_three_shipments_ui_and_reset(self):
+        app = AppTest.from_string("from direktfahrt_rechner import show_case_c\nshow_case_c()").run()
+        app.text_input(key="c_pickup_postal_code").set_value("57462")
+        app.number_input(key="c_shipment_count").set_value(3).run()
+        self.assertFalse(app.exception)
+        for table in app.table:
+            self.assertNotIn("Abholgebiet", table.value.to_string())
+        app.checkbox(key="c_late_pickup_required").check().run()
+        self.assertEqual(len(app.table), 2)
+        for table in app.table:
+            rows = table.value
+            self.assertEqual(rows[rows["Baustein"].str.contains("2 weitere Sendungen")]["Betrag"].tolist(),
+                             ["10,00 €"])
+        app.button(key="c_add_piece_after_0").click().run()
+        app.button(key="reset_c").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.text_input(key="c_pickup_postal_code").value, "57072")
+        self.assertEqual(app.number_input(key="c_shipment_count").value, 1)
+        self.assertFalse(app.checkbox(key="c_late_pickup_required").value)
+        self.assertEqual(app.session_state["c_piece_ids"], [0])
 
 
 if __name__ == "__main__":
