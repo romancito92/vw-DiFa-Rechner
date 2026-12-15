@@ -1,4 +1,5 @@
 ﻿from pathlib import Path
+from dataclasses import replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import streamlit as st
@@ -26,6 +27,7 @@ from config import (
     get_tankerkoenig_api_key,
 )
 from logging_helpers import configure_app_logger
+from postal_autofill import is_local_search, postcode_value, render_postal_autofill, selected_place
 from location_candidates import (
     LocationCandidate,
     LocationResolutionError,
@@ -147,6 +149,7 @@ def render_app_header():
             st.caption(f"Pakettarif v{version}{date}", width="content")
         if st.button("Abmelden", key="auth_logout_button", type="tertiary", icon=":material/logout:"):
             st.logout()
+        render_postal_autofill()
 
 
 def reset_calculation(mode):
@@ -395,7 +398,9 @@ def address_input_with_autofill(label, query_key, api_key):
             st.session_state[candidate_key] = pending_candidate.to_dict()
         del st.session_state[pending_key]
 
-    query = st.text_input(label, key=query_key)
+    query = st.text_input(
+        label, key=query_key, placeholder="PLZ, Ort oder vollständige Adresse", autocomplete="off",
+    )
     selected = query.strip()
     selected_candidate = LocationCandidate.from_dict(st.session_state.get(candidate_key))
     if selected_candidate and selected != selected_candidate.display_label:
@@ -405,6 +410,12 @@ def address_input_with_autofill(label, query_key, api_key):
     lookup_error = ""
     if len(selected) >= 3 and not selected_candidate:
         try:
+            local = selected_place(selected)
+            if local:
+                return replace(local, display_label=selected, query=selected)
+            if is_local_search(selected):
+                st.caption("Für die genaue PLZ den passenden Ort aus der Liste wählen.")
+                return None if selected.isdigit() else LocationCandidate.manual(selected)
             suggestions = get_location_candidates(selected, api_key)
         except LocationResolutionError as exc:
             suggestions = []
@@ -586,11 +597,9 @@ def show_case_c():
             country_code = "DE"
         with c2:
             st.session_state.setdefault("c_pickup_postal_code", "57072")
-            pickup_postal_code = st.text_input(
-                "Abhol-PLZ",
-                key="c_pickup_postal_code",
-                max_chars=5,
-            )
+            pickup_postal_code = postcode_value(st.text_input(
+                "Abhol-PLZ", key="c_pickup_postal_code", placeholder="PLZ oder Ort", autocomplete="off",
+            ))
         with c3:
             st.metric("Anzahl Packstücke", len(st.session_state["c_piece_ids"]))
         with c4:
@@ -605,7 +614,7 @@ def show_case_c():
 
     pickup_area = determine_pickup_area(cfg, pickup_postal_code)
     if pickup_area is None:
-        st.warning("Bitte eine gültige 5-stellige Abhol-PLZ eingeben.")
+        st.warning("Bitte den Abholort aus der Liste wählen oder die fünfstellige PLZ eingeben.")
         return
     st.caption(f"Abholgebiet laut PLZ: {pickup_area}")
     if pickup_area == "B":

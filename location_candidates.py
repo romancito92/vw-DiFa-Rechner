@@ -111,10 +111,13 @@ def _has_explicit_foreign_country(search_text):
 
 
 def has_concrete_street_address(search_text):
-    """Treat a query as a concrete address only when it includes a second number."""
+    """Keep a street and an optional house number when completing a postal address."""
     cleaned = str(search_text or "")
     postal_code = extract_german_postal_code(cleaned)
     if postal_code:
+        # "Straße, PLZ Ort" must not be reduced to the center of the postcode.
+        if re.search(r"\S\s*,\s*\d{5}\s+\S", cleaned):
+            return True
         cleaned = cleaned.replace(postal_code, " ", 1)
     return HOUSE_NUMBER_PATTERN.search(cleaned) is not None
 
