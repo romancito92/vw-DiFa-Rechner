@@ -55,22 +55,27 @@ class ORSError(ValueError):
         super().__init__(f"ORS HTTP {status_code}: {payload}")
 
 
-def _raise_ors_error(response):
-    """Build a readable ORS error with HTTP status and payload."""
+def _ors_json(response):
+    """Keep structured routing errors, never pass an HTML error page to the UI."""
     try:
         payload = response.json()
-    except Exception:
-        payload = response.text
-    raise ORSError(response.status_code, payload)
+    except ValueError:
+        raise ORSError(response.status_code, "Keine JSON-Antwort erhalten.") from None
+    if not isinstance(payload, dict):
+        raise ORSError(response.status_code, "Ungültige Antwort.")
+    if not response.ok:
+        raise ORSError(response.status_code, payload)
+    return payload
 
 
-def _build_geocode_params(search_text, api_key, size):
-    return {
-        "api_key": api_key,
-        "text": search_text,
-        "size": size,
-        "lang": ORS_GEOCODE_LANGUAGE,
-    }
+def _search_ors(search_text, api_key, size):
+    response = requests.get(
+        ORS_GEOCODE_URL,
+        params={"text": search_text, "size": size, "lang": ORS_GEOCODE_LANGUAGE},
+        headers={"Authorization": api_key},
+        timeout=20,
+    )
+    return _ors_json(response).get("features", [])
 
 
 def geocode_with_ors(address, api_key):
@@ -82,15 +87,7 @@ def geocode_with_ors(address, api_key):
 def geocode_candidates_with_ors(address, api_key, size=ORS_GEOCODE_CANDIDATE_LIMIT):
     """Liefert mehrere ORS-Geocoding-Kandidaten inkl. Label und Koordinaten."""
     query = _location_query(address)
-    response = requests.get(
-        ORS_GEOCODE_URL,
-        params=_build_geocode_params(query, api_key, size),
-        timeout=20,
-    )
-    if not response.ok:
-        _raise_ors_error(response)
-    data = response.json()
-    features = data.get("features", [])
+    features = _search_ors(query, api_key, size)
     if not features:
         raise ValueError(f"Adresse nicht gefunden: {query}")
     candidates = []
@@ -270,8 +267,8 @@ def _reverse_lookup_postal_code(longitude, latitude, api_key, country_code=""):
     """Resolve a missing postal code from a candidate coordinate via ORS address data."""
     response = requests.get(
         ORS_REVERSE_GEOCODE_URL,
+        headers={"Authorization": api_key},
         params={
-            "api_key": api_key,
             "point.lon": float(longitude),
             "point.lat": float(latitude),
             "size": 5,
@@ -280,10 +277,8 @@ def _reverse_lookup_postal_code(longitude, latitude, api_key, country_code=""):
         },
         timeout=20,
     )
-    if not response.ok:
-        _raise_ors_error(response)
     expected_country = str(country_code or "").upper()
-    for feature in response.json().get("features", []):
+    for feature in _ors_json(response).get("features", []):
         props = feature.get("properties", {})
         feature_country = str(props.get("country_a") or "").upper()
         if expected_country and feature_country and feature_country != expected_country:
@@ -304,15 +299,7 @@ def get_location_candidates(query, api_key):
         return local_candidates
     if not api_key:
         return []
-    response = requests.get(
-        ORS_GEOCODE_URL,
-        params=_build_geocode_params(query.strip(), api_key, 5),
-        timeout=20,
-    )
-    if not response.ok:
-        _raise_ors_error(response)
-    data = response.json()
-    features = data.get("features", [])
+    features = _search_ors(query.strip(), api_key, ORS_GEOCODE_CANDIDATE_LIMIT)
     candidates = []
     for feature in features:
         props = feature.get("properties", {})
@@ -414,10 +401,7 @@ def _fetch_ors_route_summary(start_coords, target_coords, api_key, profile, radi
         headers={"Authorization": api_key},
         timeout=25,
     )
-    if not response.ok:
-        _raise_ors_error(response)
-    data = response.json()
-    routes = data.get("routes", [])
+    routes = _ors_json(response).get("routes", [])
     if not routes:
         raise ValueError("Keine Route von ORS erhalten.")
 
@@ -523,9 +507,26 @@ def _sanitize_error_detail(detail):
 
 def build_ors_failure_feedback(exc, start_address="", target_address=""):
     """Bereitet eine ruhige Nutzerfehlermeldung plus technische Details auf."""
+    message = ORS_FALLBACK_USER_MESSAGE
+    details = _sanitize_error_detail(exc)
+    if isinstance(exc, ORSError):
+        if exc.status_code == 410:
+            message = "Die ORS-Schnittstelle wurde abgeschaltet. Bitte die App aktualisieren lassen."
+        elif exc.status_code in (401, 403):
+            message = "ORS hat den Zugriff abgelehnt. Bitte den API-Schlüssel und das Kontingent prüfen."
+        elif exc.status_code == 429:
+            message = "Das ORS-Anfragelimit ist erreicht. Bitte später erneut versuchen."
+        elif exc.status_code >= 500 or exc.status_code == 200:
+            message = "ORS liefert gerade keine Routendaten. Bitte später erneut versuchen."
+    elif isinstance(exc, requests.RequestException):
+        message = "ORS ist gerade nicht erreichbar. Bitte später erneut versuchen."
+        details = type(exc).__name__
+    elif isinstance(exc, LocationResolutionError):
+        message = str(exc)
+        details = ""
     return {
         "state": "error",
-        "message": ORS_FALLBACK_USER_MESSAGE,
-        "details": _sanitize_error_detail(exc),
+        "message": message,
+        "details": details[:400],
         "maps_url": build_google_maps_directions_url(start_address, target_address),
     }

@@ -31,7 +31,12 @@ Zweck:
 
 - Adressvorschlaege / Autocomplete
 - Geocoding
-- Distanz- und Fahrzeitberechnung fuer Modus A und B
+- Distanz- und Fahrzeitberechnung fuer Modus A und B sowie Lkw-Strecken in Modus D
+
+Die App nutzt die [HeiGIT-API](https://playground.heigit.org/) unter `https://api.heigit.org`.
+Adresssuche und PLZ-Ergaenzung laufen ueber `/pelias/v1/search` und `/pelias/v1/reverse`,
+die Routenberechnung ueber `/openrouteservice/v2/directions/{profile}`.
+Alle drei Aufrufe senden den bestehenden ORS-Schluessel im `Authorization`-Header.
 
 Dateien:
 

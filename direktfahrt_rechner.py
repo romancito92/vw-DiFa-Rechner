@@ -120,42 +120,30 @@ def render_login_gate():
         st.stop()
 
 
-def render_user_session_bar():
-    """Shows the authenticated session and exposes logout."""
-    display_name = get_user_display_name()
-    email = get_user_email()
-    role = get_user_role()
-    role_label = "Admin" if role == "admin" else "User"
-
-    info_col, action_col = st.columns([0.8, 0.2], gap="medium", vertical_alignment="center")
-    with info_col:
-        st.caption(f"Angemeldet als {display_name} ({email}) | Rolle: {role_label}")
-    with action_col:
-        if st.button("Abmelden", key="auth_logout_button", width="stretch"):
-            st.logout()
-
-
 def render_app_header():
-    """Render title with optional logo in the top-right corner."""
+    """Compact header with session and tariff information."""
     render_app_styles()
-    st.markdown(
-        """
-        <style>
-        div[data-testid="stImage"] img {
-            border-radius: 0 !important;
-            object-fit: contain !important;
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
-    left_col, right_col = st.columns([4.8, 1.4], gap="medium", vertical_alignment="center")
+    left_col, right_col = st.columns([4, 1], vertical_alignment="center")
     with left_col:
-        st.title("Versandwerk Preisrechner [intern]")
+        st.title("Preisrechner", anchor=False)
     with right_col:
         logo_path = Path(__file__).with_name("assets").joinpath("logo.png")
         if logo_path.exists():
-            st.image(str(logo_path), width=220)
+            st.image(str(logo_path), width=185)
+
+    role_label = "Admin" if get_user_role() == "admin" else "User"
+    with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+        st.caption(f"{get_user_display_name()} ({get_user_email()}) · {role_label}", width="content")
+        try:
+            meta = load_parcel_config().get("meta", {})
+        except Exception:
+            meta = {}
+        if meta:
+            version = meta.get("version", "-")
+            date = f" · Stand {meta['tariff_date']}" if meta.get("tariff_date") else ""
+            st.caption(f"Pakettarif v{version}{date}", width="content")
+        if st.button("Abmelden", key="auth_logout_button", type="tertiary", icon=":material/logout:"):
+            st.logout()
 
 
 def sync_b_profile_from_vehicle():
@@ -377,7 +365,7 @@ def address_input_with_autofill(label, query_key, api_key):
         selected_candidate = None
 
     lookup_error = ""
-    if len(selected) >= 3:
+    if len(selected) >= 3 and not selected_candidate:
         try:
             suggestions = get_location_candidates(selected, api_key)
         except LocationResolutionError as exc:
@@ -405,46 +393,70 @@ def address_input_with_autofill(label, query_key, api_key):
     return selected_candidate or LocationCandidate.manual(selected)
 
 
+def render_ors_actions(mode, start, target, api_key, profile, *, include_approach=False):
+    """Gemeinsame Routenabfrage für Selbstfahrt und externe Vergabe."""
+    feedback_key = f"{mode}_ors_feedback"
+    route = (start, target, profile, include_approach)
+    previous = st.session_state.get(feedback_key)
+    if previous and previous.get("route") != route:
+        st.session_state.pop(feedback_key)
+    if not api_key:
+        st.info(
+            "Für die automatische Berechnung fehlt ORS_API_KEY in den Streamlit-Secrets. "
+            "Kilometer lassen sich weiterhin manuell eintragen."
+        )
 
+    with st.container(horizontal=True, vertical_alignment="center"):
+        fetch = st.button(
+            "Route berechnen", icon=":material/route:", key=f"{mode}_fetch_ors",
+            type="primary", disabled=not api_key, help="Distanz und Fahrzeit über ORS abrufen",
+        )
+        maps_url = build_google_maps_directions_url(start, target)
+        if maps_url:
+            st.link_button("Google Maps ↗", maps_url)
 
+    if fetch:
+        if not start or not target:
+            st.warning("Bitte Startadresse und Zieladresse ausfüllen.")
+            return
+        with st.spinner("Route wird berechnet …"):
+            try:
+                if mode == "a":
+                    km, minutes, segments = fetch_case_a_ors_totals(
+                        start, target, api_key, profile, include_approach,
+                    )
+                else:
+                    km, minutes = get_ors_distance_and_duration_robust(start, target, api_key, profile)
+                    segments = []
+                km, minutes = round(km, 1), round(minutes)
+            except Exception as exc:
+                feedback = build_ors_failure_feedback(exc, start, target)
+            else:
+                st.session_state[f"{mode}_km"] = km
+                if mode == "a":
+                    st.session_state["a_minutes"] = minutes
+                feedback = {"state": "success", "km": km, "minutes": minutes, "segments": segments}
+        st.session_state[feedback_key] = {**feedback, "route": route}
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+    feedback = st.session_state.get(feedback_key)
+    if not feedback:
+        return
+    if feedback["state"] == "error":
+        st.warning(f"{feedback['message']} Die eingetragenen Werte bleiben unverändert.")
+        if feedback.get("details"):
+            with st.expander("Technische Details"):
+                st.code(feedback["details"], language="text", wrap_lines=True)
+        return
+    if st.session_state[f"{mode}_km"] != feedback["km"] or (
+        mode == "a" and st.session_state["a_minutes"] != feedback["minutes"]
+    ):
+        st.session_state.pop(feedback_key)
+        return
+    distance = f"{feedback['km']:.1f}".replace(".", ",")
+    st.success(f"ORS · {distance} km · {format_duration_compact(feedback['minutes'])}")
+    for segment in feedback["segments"]:
+        length = f"{segment['distance_km']:.1f}".replace(".", ",")
+        st.caption(f"{segment['label']} · {length} km · {format_duration_compact(segment['duration_minutes'])}")
 
 
 def append_c_piece_with_previous_values(session_state, previous_piece):
@@ -504,18 +516,13 @@ def build_case_c_piece_rows(cfg, pieces):
 
 def show_case_c():
     st.subheader("C - Paketversand Deutschland")
-    st.caption("Nur für innerdeutsche und pakettaugliche Sendungen (MVP).")
+    st.caption("Für pakettaugliche Sendungen innerhalb Deutschlands.")
 
     try:
         cfg = load_parcel_config()
     except Exception as exc:
         st.error(f"Tarifkonfiguration konnte nicht geladen werden: {exc}")
         return
-    meta = cfg.get("meta", {})
-    st.caption(
-        f"Tarifstand: v{meta.get('version', '-')}"
-        + (f" | Stand: {meta.get('tariff_date')}" if meta.get("tariff_date") else "")
-    )
 
     if "c_piece_ids" not in st.session_state:
         st.session_state["c_piece_ids"] = [0]
@@ -1014,8 +1021,6 @@ def show_case_a():
         st.session_state["a_include_hq_approach"] = True
     if "a_liftgate_required" not in st.session_state:
         st.session_state["a_liftgate_required"] = False
-    if "a_ors_feedback" not in st.session_state:
-        st.session_state["a_ors_feedback"] = None
 
     if (
         st.session_state["a_consumption_preset"] == "Standard/manuell"
@@ -1024,117 +1029,31 @@ def show_case_a():
         st.session_state["a_diesel_consumption"] = 10.0
 
     st.markdown("### 1. Eingabe")
-    input_col, options_col = st.columns([1.15, 1], gap="large")
+    input_col, options_col = st.columns([1.15, 1], gap="medium")
     with input_col:
         with st.container(border=True):
             st.markdown("**Strecke und Fahrzeit**")
-            with st.expander("Entfernung automatisch berechnen (optional)", expanded=True):
-                address_col, action_col = st.columns([1.45, 0.85], gap="large")
+            with st.expander("Route ermitteln (ORS)", expanded=True):
                 ors_api = get_ors_api_key()
                 api_key = ors_api.value
-                profile = "driving-car"
-                if not api_key:
-                    st.warning(
-                        "ORS API-Key fehlt. Hinterlege `ORS_API_KEY` auf Root-Ebene in den "
-                        "Streamlit-Secrets oder alternativ als Umgebungsvariable."
-                    )
-                with address_col:
-                    start_address = address_input_with_autofill(
-                        "Startadresse",
-                        "a_start_address",
-                        api_key,
-                    )
-                    target_address = address_input_with_autofill(
-                        "Zieladresse",
-                        "a_target_address",
-                        api_key,
-                    )
-                with action_col:
-                    st.toggle(
-                        "Anfahrt ab Siegen City einrechnen",
-                        key="a_include_hq_approach",
-                        help="Berücksichtigt die Anfahrt von Heeserstraße 5, 57072 Siegen zur Startadresse.",
-                    )
-                    include_hq_approach = st.session_state["a_include_hq_approach"]
-                    if st.button(
-                        "Distanz und Fahrzeit von ORS holen",
-                        key="a_fetch_ors",
-                        type="primary",
-                    ):
-                        if not start_address or not target_address:
-                            st.session_state["a_ors_feedback"] = {
-                                "state": "error",
-                                "message": "Bitte Startadresse und Zieladresse ausfüllen.",
-                            }
-                        else:
-                            with st.status(
-                                "ORS-Daten werden gerade abgerufen …",
-                                expanded=False,
-                            ) as status:
-                                try:
-                                    distance_km, duration_minutes, route_segments = fetch_case_a_ors_totals(
-                                        start_address,
-                                        target_address,
-                                        api_key,
-                                        profile,
-                                        include_hq_approach,
-                                    )
-                                    st.session_state["a_km"] = round(distance_km, 1)
-                                    st.session_state["a_minutes"] = int(round(duration_minutes))
-                                    st.session_state["a_ors_last_result"] = {"segments": route_segments}
-                                    st.session_state["a_ors_feedback"] = {
-                                        "state": "success",
-                                        "values": f"{distance_km:.1f} km | {duration_minutes:.0f} Minuten",
-                                    }
-                                    status.update(
-                                        label=f"Daten übernommen: {distance_km:.0f} km | {duration_minutes:.0f} Minuten",
-                                        state="complete",
-                                    )
-                                except Exception as exc:
-                                    st.session_state["a_ors_feedback"] = build_ors_failure_feedback(
-                                        exc,
-                                        start_address,
-                                        target_address,
-                                    )
-                                    status.update(label="ORS-Abruf fehlgeschlagen.", state="error")
+                start_address = address_input_with_autofill("Startadresse", "a_start_address", api_key)
+                target_address = address_input_with_autofill("Zieladresse", "a_target_address", api_key)
+                include_approach = st.toggle(
+                    "Anfahrt ab Siegen City einrechnen",
+                    key="a_include_hq_approach",
+                    help="Berücksichtigt die Anfahrt von Heeserstraße 5, 57072 Siegen zur Startadresse.",
+                )
+                render_ors_actions(
+                    "a", start_address, target_address, api_key, "driving-car",
+                    include_approach=include_approach,
+                )
 
-                    maps_comparison_url = build_google_maps_directions_url(
-                        start_address,
-                        target_address,
-                    )
-                    if maps_comparison_url:
-                        st.link_button(
-                            "Google Maps ↗",
-                            maps_comparison_url,
-                            width="content",
-                        )
-
-                    ors_feedback = st.session_state.get("a_ors_feedback")
-                    if ors_feedback:
-                        if ors_feedback["state"] == "error":
-                            st.warning(ors_feedback["message"])
-                            maps_url = ors_feedback.get("maps_url")
-                            if maps_url and not maps_comparison_url:
-                                st.link_button("Route in Google Maps öffnen", maps_url)
-                            details = ors_feedback.get("details")
-                            if details:
-                                with st.expander("Technische Details anzeigen", expanded=False):
-                                    st.code(details, language="text")
-
-                ors_last_result = st.session_state.get("a_ors_last_result")
-                if ors_last_result:
-                    segment_text = " | ".join(
-                        f"{segment['label']}: {segment['distance_km']:.1f} km, {segment['duration_minutes']:.0f} min"
-                        for segment in ors_last_result.get("segments", [])
-                    )
-                    st.caption(f"Letzte ORS-Berechnung: {segment_text}")
-
-            col1, col2 = st.columns(2, gap="large")
+            col1, col2 = st.columns(2, gap="medium")
             with col1:
-                km = st.number_input("Kilometer (One-Way)", min_value=0.0, step=1.0, key="a_km")
+                km = st.number_input("Einfache Strecke (km)", min_value=0.0, step=1.0, key="a_km")
             with col2:
                 one_way_minutes = st.number_input(
-                    "Fahrtdauer einfach (Minuten)", min_value=0, step=1, key="a_minutes"
+                    "Einfache Fahrzeit (min)", min_value=0, step=1, key="a_minutes"
                 )
             if one_way_minutes > 240:
                 st.warning(
@@ -1144,10 +1063,10 @@ def show_case_a():
     with options_col:
         with st.container(border=True):
             st.markdown("**Fahrzeug und Zuschläge**")
-            option_col1, option_col2 = st.columns([1.05, 0.95], gap="large")
+            option_col1, option_col2 = st.columns([1.05, 0.95], vertical_alignment="center")
             with option_col1:
                 st.selectbox(
-                    "Fahrzeug (Preset)",
+                    "Fahrzeug",
                     list(A_CONSUMPTION_PRESETS.keys()),
                     key="a_consumption_preset",
                     on_change=sync_a_consumption_from_preset,
@@ -1155,7 +1074,7 @@ def show_case_a():
             with option_col2:
                 liftgate_icon_path = Path(__file__).with_name("assets").joinpath("liftgate_icon.svg")
                 render_icon_toggle(
-                    "Hebebühnenzuschlag",
+                    "Hebebühne",
                     "a_liftgate_required",
                     "A.1 verwendet die zentral gepflegten Hebebühnenpreise. A.2: +20 %. Nur, falls kundenseitig erwünscht/erforderlich.",
                     icon_path=str(liftgate_icon_path) if liftgate_icon_path.exists() else None,
@@ -1179,10 +1098,10 @@ def show_case_a():
                     "Tagespreis aktualisieren" if fuel_fetch_result and not fuel_fetch_error else "Tagespreis laden"
                 )
 
-                f1, f2, f3 = st.columns([1, 1.15, 1], gap="medium")
+                f1, f2, f3 = st.columns([1, 1.1, 1])
                 with f1:
                     diesel_base = st.number_input(
-                        "Diesel-Basispreis (EUR/L)",
+                        "Dieselbasis (€/l)",
                         min_value=0.0,
                         step=0.001,
                         format="%.3f",
@@ -1190,27 +1109,11 @@ def show_case_a():
                         disabled=True,
                     )
                 with f2:
-                    st.markdown("**Diesel aktuell (EUR/L)**")
+                    diesel_current = st.session_state["a_diesel_current"]
                     if fuel_fetch_result and not fuel_fetch_error:
-                        diesel_current = st.session_state["a_diesel_current"]
-                        st.metric("Geladener Tagespreis", f"{diesel_current:.3f}")
-                        st.caption(
-                            f"Abruf vom {fuel_fetch_result['fetched_at']} · "
-                            f"{fuel_fetch_result['station_count']} Stationen im Radius"
-                        )
+                        st.metric("Diesel aktuell (€/l)", f"{diesel_current:.3f}".replace(".", ","))
                     else:
-                        diesel_current = st.session_state["a_diesel_current"]
-                        st.info("Noch nicht geladen")
-                        st.caption("Bitte Tagespreis aktiv laden, um den Zuschlag auf Basis eines aktuellen Werts zu berechnen.")
-                    if st.button(
-                        fuel_button_label,
-                        key="a_fetch_tankerkoenig",
-                        type="primary" if not fuel_fetch_result else "secondary",
-                        help="Lädt einen einfachen Durchschnitt der Dieselpreise nahe unserem Hauptstandort in Siegen.",
-                    ):
-                        with st.spinner("Tagespreis wird geladen ..."):
-                            fetch_a_diesel_price_from_tankerkoenig()
-                        st.rerun()
+                        st.metric("Diesel aktuell (€/l)", "–")
                 with f3:
                     consumption_l_per_100km = st.number_input(
                         "Verbrauch (L/100 km)",
@@ -1219,27 +1122,29 @@ def show_case_a():
                         key="a_diesel_consumption",
                         on_change=mark_a_consumption_manual_override,
                     )
+                if st.button(
+                    fuel_button_label,
+                    key="a_fetch_tankerkoenig",
+                    type="primary" if not fuel_fetch_result else "secondary",
+                    icon=":material/refresh:",
+                    help="Lädt den Durchschnitt der Dieselpreise nahe unserem Hauptstandort in Siegen.",
+                ):
+                    with st.spinner("Tagespreis wird geladen …"):
+                        fetch_a_diesel_price_from_tankerkoenig()
+                    st.rerun()
                 if fuel_fetch_error:
                     st.error(f"Tankerkönig-Abruf fehlgeschlagen: {fuel_fetch_error}")
                 elif fuel_fetch_result:
                     st.caption(
-                        f"Aktueller Dieselpreis (Durchschnitt): {fuel_fetch_result['price']:.3f} EUR/L | "
-                        f"Basis: {fuel_fetch_result['station_count']} Stationen "
-                        f"im Radius von {fuel_fetch_result['radius_km']:.0f} km"
-                        + (
-                            f", davon {fuel_fetch_result['open_station_count']} offen"
-                            if fuel_fetch_result['open_station_count'] > 0
-                            else ""
-                        )
-                        + " | "
-                        f"Abruf: {fuel_fetch_result['fetched_at']}"
+                        f"Durchschnitt aus {fuel_fetch_result['station_count']} Stationen "
+                        f"im Umkreis von {fuel_fetch_result['radius_km']:.0f} km "
+                        f"· {fuel_fetch_result['open_station_count']} geöffnet · {fuel_fetch_result['fetched_at']}"
                     )
                 diesel_diff = max(0.0, diesel_current - diesel_base)
                 a1_extra_per_km = diesel_diff * (consumption_l_per_100km / 100.0)
-                st.caption(
-                    f"Aufschlag A.1: {a1_extra_per_km:.3f} EUR/km "
-                    f"(Differenz {diesel_diff:.2f} EUR/L)"
-                )
+                surcharge = f"{a1_extra_per_km:.3f}".replace(".", ",")
+                difference = f"{diesel_diff:.2f}".replace(".", ",")
+                st.caption(f"Aufschlag A.1 · {surcharge} €/km (Differenz {difference} €/l)")
                 with st.expander("Technische Hinweise", expanded=False):
                     st.caption(
                         f"Abrufbasis: {TANKERKOENIG_DEFAULT_LOCATION['label']} "
@@ -1428,125 +1333,35 @@ def show_case_b():
 
     if "b_km" not in st.session_state:
         st.session_state["b_km"] = 150.0
-    if "b_ors_duration_minutes" not in st.session_state:
-        st.session_state["b_ors_duration_minutes"] = None
     if "b_ors_profile" not in st.session_state:
         st.session_state["b_ors_profile"] = "driving-car"
     if "b_vehicle_type" not in st.session_state:
         st.session_state["b_vehicle_type"] = ORS_PROFILE_TO_VEHICLE.get(
             st.session_state["b_ors_profile"], "Transporter / Sprinter"
         )
-    if "b_ors_feedback" not in st.session_state:
-        st.session_state["b_ors_feedback"] = None
+
     with st.container(border=True):
         st.markdown("### 1. Eingabe")
-        with st.expander("Entfernung automatisch berechnen (optional)", expanded=True):
-            ors_b_col1, ors_b_col2 = st.columns(2)
-            ors_api_b = get_ors_api_key()
-            api_key_b = ors_api_b.value
-            if not api_key_b:
-                st.warning(
-                    "ORS API-Key fehlt. Hinterlege `ORS_API_KEY` auf Root-Ebene in den "
-                    "Streamlit-Secrets oder alternativ als Umgebungsvariable."
-                )
-            else:
-                st.caption(
-                    f"ORS API-Key geladen ({ors_api_b.source}, L\u00e4nge: {len(api_key_b)} Zeichen)."
-                )
-            _, ors_b_col4 = st.columns([1.2, 1])
-            with ors_b_col4:
-                profile_b = st.selectbox(
+        with st.expander("Route ermitteln (ORS)", expanded=True):
+            api_key = get_ors_api_key().value
+            origin_col, target_col, profile_col = st.columns([1, 1, 0.7])
+            with origin_col:
+                start = address_input_with_autofill("Startadresse", "b_start_address", api_key)
+            with target_col:
+                target = address_input_with_autofill("Zieladresse", "b_target_address", api_key)
+            with profile_col:
+                profile = st.selectbox(
                     "Fahrprofil",
                     ["driving-car", "driving-hgv", "cycling-regular", "foot-walking"],
                     key="b_ors_profile",
                     format_func=lambda p: ORS_PROFILE_LABELS.get(p, p),
                     on_change=sync_b_vehicle_from_profile,
                 )
-
-            with ors_b_col1:
-                start_address_b = address_input_with_autofill(
-                    "Startadresse",
-                    "b_start_address",
-                    api_key_b,
-                )
-            with ors_b_col2:
-                target_address_b = address_input_with_autofill(
-                    "Zieladresse",
-                    "b_target_address",
-                    api_key_b,
-                )
-
-            action_col, feedback_col = st.columns([0.34, 0.66], gap="medium", vertical_alignment="center")
-            with feedback_col:
-                feedback_placeholder = st.empty()
-
-            with action_col:
-                if st.button(
-                    "Distanz und Fahrzeit von ORS holen",
-                    key="b_fetch_ors",
-                    type="primary",
-                ):
-                    if not start_address_b or not target_address_b:
-                        st.session_state["b_ors_feedback"] = {
-                            "state": "error",
-                            "message": "Bitte Startadresse und Zieladresse ausfüllen.",
-                        }
-                    else:
-                        with feedback_placeholder.container():
-                            with st.spinner("ORS-Daten werden gerade abgerufen …"):
-                                try:
-                                    distance_km_b, duration_minutes_b = get_ors_distance_and_duration_robust(
-                                        start_address_b,
-                                        target_address_b,
-                                        api_key_b,
-                                        profile_b,
-                                    )
-                                    st.session_state["b_km"] = round(distance_km_b, 1)
-                                    st.session_state["b_ors_duration_minutes"] = int(
-                                        round(duration_minutes_b)
-                                    )
-                                    st.session_state["b_ors_feedback"] = {
-                                        "state": "success",
-                                        "values": f"{distance_km_b:.0f} km | {format_duration_compact(duration_minutes_b)}",
-                                    }
-                                except Exception as exc:
-                                    st.session_state["b_ors_feedback"] = build_ors_failure_feedback(
-                                        exc,
-                                        start_address_b,
-                                        target_address_b,
-                                    )
-
-                maps_comparison_url_b = build_google_maps_directions_url(
-                    start_address_b,
-                    target_address_b,
-                )
-                if maps_comparison_url_b:
-                    st.link_button(
-                        "Google Maps ↗",
-                        maps_comparison_url_b,
-                        width="content",
-                    )
-
-            b_ors_feedback = st.session_state.get("b_ors_feedback")
-            if b_ors_feedback:
-                if b_ors_feedback["state"] == "success":
-                    feedback_placeholder.success(
-                        f"Daten übernommen: {b_ors_feedback['values']}",
-                    )
-                elif b_ors_feedback["state"] == "error":
-                    with feedback_placeholder.container():
-                        st.error(b_ors_feedback["message"])
-                        maps_url = b_ors_feedback.get("maps_url")
-                        if maps_url and not maps_comparison_url_b:
-                            st.link_button("Route in Google Maps öffnen", maps_url)
+            render_ors_actions("b", start, target, api_key, profile)
 
         col1, col2, col3 = st.columns([1, 1.4, 1])
         with col1:
             km = st.number_input("Kilometer", min_value=0.0, step=1.0, key="b_km")
-            if st.session_state.get("b_ors_duration_minutes") is not None:
-                st.caption(
-                    f"Info (ORS): {km:.1f} km | {format_duration_compact(st.session_state['b_ors_duration_minutes'])}"
-                )
         with col2:
             vehicle_type = st.selectbox(
                 "Fahrzeugtyp",
@@ -2073,22 +1888,6 @@ def main():
 
     render_login_gate()
     render_app_header()
-    render_user_session_bar()
-    cfg_caption = None
-    meta_col1, meta_col2 = st.columns([1.15, 1], gap="large")
-    with meta_col1:
-        st.caption("Interner MVP für Preisfindung: Direktfahrt und Paketversand")
-    try:
-        cfg_meta = load_parcel_config().get("meta", {})
-        cfg_caption = (
-            f"Tarifkonfiguration: v{cfg_meta.get('version', '-')}"
-            + (f" | Stand: {cfg_meta.get('tariff_date')}" if cfg_meta.get("tariff_date") else "")
-        )
-    except Exception:
-        cfg_caption = None
-    with meta_col2:
-        if cfg_caption:
-            st.caption(cfg_caption)
 
     modes = [
         "A - Selbst fahren",
@@ -2102,7 +1901,9 @@ def main():
     mode = st.radio(
         "Bitte Modus wählen",
         modes,
+        key="vw_mode",
         horizontal=True,
+        width="stretch",
         label_visibility="collapsed",
     )
 

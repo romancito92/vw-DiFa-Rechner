@@ -6,35 +6,67 @@ import streamlit.components.v1 as components
 
 def render_app_styles():
     """Inject a small, targeted style layer for spacing and visual hierarchy."""
-    st.markdown(
+    st.html(
         """
         <style>
         :root {
             --vw-accent: #e84328;
-            --vw-accent-soft: #b5d6b2;
+            --vw-shadow: 0 3px 12px rgba(19, 31, 53, 0.055);
         }
 
         .block-container {
             max-width: 96rem;
-            padding-top: 1rem;
+            padding-top: 3.75rem;
             padding-right: 1.6rem;
             padding-bottom: 1.4rem;
             padding-left: 1.6rem;
         }
 
-        div[data-testid="stAlert"] {
-            border-radius: 12px;
+        div[data-testid="stImage"] img {
+            border-radius: 0;
+            object-fit: contain;
+        }
+
+        .st-key-vw_mode [role="radiogroup"] {
+            gap: 0.35rem;
+            padding-block: 0.35rem;
+            border-block: 1px solid rgba(125, 140, 158, 0.22);
+        }
+
+        .st-key-vw_mode label {
+            margin: 0;
+            padding: 0.4rem 0.7rem;
+            border-radius: 0.55rem;
+        }
+
+        .st-key-vw_mode label:hover {
+            background: rgba(125, 140, 158, 0.08);
+        }
+
+        .st-key-vw_mode label:has(input:checked) {
+            background: rgba(232, 67, 40, 0.09);
+        }
+
+        .st-key-vw_mode label:has(input:checked) p {
+            font-weight: 600;
+        }
+
+        .block-container h1, .block-container h3 {
+            letter-spacing: -0.02em;
+            padding-block: 0.25rem;
         }
 
         div[data-testid="stMetric"] {
-            background: rgba(181, 214, 178, 0.14);
-            border: 1px solid rgba(181, 214, 178, 0.48);
-            border-radius: 14px;
-            padding: 0.55rem 0.75rem;
+            background: rgba(29, 111, 95, 0.055);
+            border: 1px solid rgba(29, 111, 95, 0.16);
+            border-radius: 0.75rem;
+            padding: 0.6rem 0.8rem;
         }
 
         div[data-testid="stMetricValue"] {
             font-size: 1.45rem;
+            font-variant-numeric: tabular-nums;
+            font-weight: 600;
         }
 
         div[data-testid="stButton"] > button[kind="primary"] {
@@ -47,23 +79,23 @@ def render_app_styles():
             border-color: #cf381e;
         }
 
-        div[data-testid="stExpander"] {
-            border-radius: 14px;
+        div[data-testid="stExpander"] summary {
+            background: rgba(125, 140, 158, 0.06);
         }
 
         .vw-reco-card {
             background: linear-gradient(180deg, rgba(255,255,255,0.98) 0%, rgba(249,250,251,0.98) 100%);
             border: 1px solid rgba(19, 31, 53, 0.08);
-            border-radius: 20px;
+            border-radius: 14px;
             padding: 1rem 1rem 0.9rem 1rem;
-            box-shadow: 0 18px 38px rgba(19, 31, 53, 0.08);
+            box-shadow: var(--vw-shadow);
             margin-bottom: 0.65rem;
         }
 
         .vw-reco-card--muted {
             background: linear-gradient(180deg, rgba(251,252,252,0.98) 0%, rgba(247,248,249,0.98) 100%);
             border-color: rgba(19, 31, 53, 0.06);
-            box-shadow: 0 10px 24px rgba(19, 31, 53, 0.05);
+            box-shadow: none;
         }
 
         .vw-reco-card--muted .vw-reco-price,
@@ -203,7 +235,7 @@ def render_app_styles():
             border-left: 5px solid #1d6f5f;
             background: linear-gradient(180deg, rgba(255,255,255,0.98) 0%, rgba(248,250,251,0.98) 100%);
             border-radius: 16px;
-            box-shadow: 0 10px 24px rgba(19, 31, 53, 0.05);
+            box-shadow: var(--vw-shadow);
             border-top: 1px solid rgba(19, 31, 53, 0.06);
             border-right: 1px solid rgba(19, 31, 53, 0.06);
             border-bottom: 1px solid rgba(19, 31, 53, 0.06);
@@ -272,33 +304,16 @@ def render_app_styles():
             }
         }
 
+        @media (max-width: 640px) {
+            .block-container {
+                padding-inline: 1rem;
+            }
+            .st-key-vw_mode label {
+                width: 100%;
+            }
+        }
         </style>
-        <script>
-        (() => {
-            const replaceEnterHint = () => {
-                const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-                const targets = [];
-                while (walker.nextNode()) {
-                    const node = walker.currentNode;
-                    if (node.nodeValue && node.nodeValue.includes("Press enter to apply")) {
-                        targets.push(node);
-                    }
-                }
-                targets.forEach((node) => {
-                    node.nodeValue = node.nodeValue.replaceAll(
-                        "Press enter to apply",
-                        "Mit Enter best?tigen"
-                    );
-                });
-            };
-
-            replaceEnterHint();
-            const observer = new MutationObserver(() => replaceEnterHint());
-            observer.observe(document.body, { childList: true, subtree: true });
-        })();
-        </script>
-        """,
-        unsafe_allow_html=True,
+        """
     )
 
 

@@ -203,7 +203,6 @@ def run_tests():
     assert app_source.count("address_input_with_autofill(") == 5
     assert "get_ors_distance_and_duration(" not in app_source
     assert app_source.count("get_ors_distance_and_duration_robust(") >= 3
-    assert app_source.count('"Google Maps ↗"') == 2
 
     print("OK: Lokale PLZ-Kandidaten, Auswahlpersistenz und koordinatenbasiertes Routing funktionieren.")
 

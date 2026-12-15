@@ -1,10 +1,11 @@
 from urllib.parse import parse_qs, urlparse
 
+import requests
+
 import ors_helpers
 from ors_helpers import (
     ORS_FALLBACK_USER_MESSAGE,
     ORSError,
-    _build_geocode_params,
     _extract_german_postal_code,
     _format_address_suggestion,
     _reverse_lookup_postal_code,
@@ -26,10 +27,6 @@ class DummyResponse:
 
 
 def run_tests():
-    params = _build_geocode_params("Helmholtzstraße 63 Köln", "demo-key", 5)
-    assert params["lang"] == "de"
-    assert params["size"] == 5
-
     german_props = {
         "street": "Helmholtzstraße",
         "housenumber": "63",
@@ -117,16 +114,35 @@ def run_tests():
     assert "2010" in feedback["details"]
 
     sanitized_feedback = build_ors_failure_feedback(
-        "Connection failed: https://api.openrouteservice.org/geocode/search?api_key=secret-token&text=Freudenberg"
+        "Connection failed: https://api.heigit.org/pelias/v1/search?api_key=secret-token&text=Freudenberg"
     )
     assert "secret-token" not in sanitized_feedback["details"]
     assert "api_key=<redacted>" in sanitized_feedback["details"]
+
+    for status, hint in [(410, "abgeschaltet"), (403, "Zugriff"), (429, "limit"),
+                         (503, "später"), (200, "später")]:
+        response = requests.Response()
+        response.status_code = status
+        response._content = b"<html><title>Deprecated</title><body>secret-token</body></html>"
+        try:
+            ors_helpers._ors_json(response)
+            raise AssertionError("HTML must never be treated as route data")
+        except ORSError as exc:
+            feedback = build_ors_failure_feedback(exc)
+            assert hint in feedback["message"]
+            assert f"ORS HTTP {status}" in feedback["details"]
+            assert "<html>" not in feedback["details"] and "secret-token" not in feedback["details"]
+    timeout = build_ors_failure_feedback(requests.Timeout("secret-token"))
+    assert "nicht erreichbar" in timeout["message"] and "secret-token" not in timeout["details"]
 
     original_get = ors_helpers.requests.get
     original_post = ors_helpers.requests.post
     post_payloads = []
 
-    def fake_suggestion_get(url, params, timeout):
+    def fake_suggestion_get(url, params, headers, timeout):
+        assert url == "https://api.heigit.org/pelias/v1/search"
+        assert headers == {"Authorization": "demo-key"}
+        assert params == {"text": "Teststraße 1, 57072 Siegen", "size": 5, "lang": "de"}
         return DummyResponse(
             True,
             {
@@ -184,8 +200,10 @@ def run_tests():
         "57258 Freudenberg, DE",
     ]
 
-    def fake_reverse_get(url, params, timeout):
-        assert url == ors_helpers.ORS_REVERSE_GEOCODE_URL
+    def fake_reverse_get(url, params, headers, timeout):
+        assert url == "https://api.heigit.org/pelias/v1/reverse"
+        assert headers == {"Authorization": "demo-key"}
+        assert "api_key" not in params
         assert params["layers"] == "address"
         return DummyResponse(
             True,
@@ -211,7 +229,7 @@ def run_tests():
 
     enrichment_calls = []
 
-    def fake_enriched_suggestion_get(url, params, timeout):
+    def fake_enriched_suggestion_get(url, params, headers, timeout):
         enrichment_calls.append(url)
         if url == ors_helpers.ORS_GEOCODE_URL:
             return DummyResponse(
@@ -263,7 +281,10 @@ def run_tests():
         ors_helpers.ORS_REVERSE_GEOCODE_URL,
     ]
 
-    def fake_get(url, params, timeout):
+    def fake_get(url, params, headers, timeout):
+        assert url == "https://api.heigit.org/pelias/v1/search"
+        assert headers == {"Authorization": "demo-key"}
+        assert "api_key" not in params
         return DummyResponse(
             True,
             {
@@ -282,6 +303,8 @@ def run_tests():
         )
 
     def fake_post(url, json, headers, timeout):
+        assert url == "https://api.heigit.org/openrouteservice/v2/directions/driving-car"
+        assert headers == {"Authorization": "demo-key"}
         post_payloads.append(json)
         if len(post_payloads) == 1:
             return DummyResponse(
